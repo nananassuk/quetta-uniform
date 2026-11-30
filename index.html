@@ -919,7 +919,7 @@ function settlePageTop() {
   return '<div class="ph"><div class="pt">💰 정산</div><div class="ps">통합매출장 기준 판매·정산 / 재고 대사 (관리자 전용)</div></div>' +
     '<div class="card" style="margin-bottom:14px;padding-bottom:0"><div class="ttabs" style="margin-bottom:0">' + b('main', '📊 정산') + b('settings', '⚙️ 설정') + '</div></div>';
 }
-function goSettleSettings() { G._settleView = 'settings'; switchTab('settle'); }
+
 function renderSettle() {
   const el = document.getElementById('tab-settle');
   if (!isAdmin()) { el.innerHTML = '<div class="notice">관리자만 접근 가능합니다.</div>'; return; }
@@ -932,7 +932,7 @@ function renderSettle() {
   const R = computeSettle(x);
   const dis = p.closed ? 'disabled' : '';
   el.innerHTML = settlePageTop() + settleHeadHtml(p) + settleUploadHtml(p, R, dis) + settleStockHtml(p, x, R, dis) +
-    settleSalesHtml(R) + settlePayHtml(R) + settleFinalHtml(p, x, R, dis) + settleLinesHtml(p, x, R, dis) + settleBurdenHtml(p, x, R, dis);
+    settleSalesHtml(R) + settlePayHtml(R) + settleFinalHtml(p, x, R, dis) + settleLinesHtml(p, x, R, dis) + settleBurdenHtml(p, x, R, dis) + settleFormulaHtml(x, R);
 }
 
 /* ── 정산 입력 핸들러 ── */
@@ -947,6 +947,9 @@ async function sCreateFirst() {
     carryMoney: 0, rent: Array(12).fill(rent), burden: [], manual: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
   try {
     await db.collection('settlements').doc(label).set(doc);
+    const dp0 = { start, end: null, closed: false, dash: null };
+    await db.collection('dash_periods').doc(label).set(dp0);
+    G.periods = (G.periods || []).concat([{ id: label, ...dp0 }]);
     G.settlements = (G.settlements || []).concat([{ id: label, ...doc }]);
     G._settleSel = label;
     showToast(label + '년 정산 연도를 만들었어요', 's');
@@ -1072,6 +1075,10 @@ async function sClose() {
     const d1 = { ...closedDoc }; delete d1.id;
     batch.set(db.collection('settlements').doc(p.id), d1);
     batch.set(db.collection('settlements').doc(nextId), nextDoc);
+    // 업체 등도 볼 수 있는 연도 정보(기간 + 그 해 대시보드 수량 고정값)
+    const dashFrozen = dashPeriodCompute({ start: p.start, end });
+    batch.set(db.collection('dash_periods').doc(p.id), { start: p.start, end, closed: true, dash: dashFrozen });
+    batch.set(db.collection('dash_periods').doc(nextId), { start: addDays(end, 1), end: null, closed: false, dash: null });
     await batch.commit();
     await loadAll();
     G._settleSel = nextId;
@@ -1091,7 +1098,8 @@ async function sReopen() {
     const d = { ...p, closed: false, end: null, closedAt: null, frozen: null }; delete d.id;
     const batch = db.batch();
     batch.set(db.collection('settlements').doc(p.id), d);
-    if (next) batch.delete(db.collection('settlements').doc(next.id));
+    batch.set(db.collection('dash_periods').doc(p.id), { start: p.start, end: null, closed: false, dash: null });
+    if (next) { batch.delete(db.collection('settlements').doc(next.id)); batch.delete(db.collection('dash_periods').doc(next.id)); }
     await batch.commit();
     await loadAll();
     G._settleSel = p.id;
@@ -1149,6 +1157,7 @@ function xlTitle(ws, text, lastCol) {
 function buildSettleWorkbook(p) {
   const x = settleCtx(p), R = computeSettle(x);
   const C = SETTLE_CATS, L = SETTLE_LABEL;
+  const FL = settleFormulaLines(x, R);
   const dotted = s => String(s || '').replace(/-/g, '.');
   const endTxt = p.end || (p.ledger && p.ledger.dateMax) || localToday();
   const period = dotted(p.start) + '~' + dotted(endTxt);
@@ -1226,7 +1235,14 @@ function buildSettleWorkbook(p) {
   });
   w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, '학원 부담 계', { bold: true });
   C.forEach((c, i) => xlPut(w1, r, 3 + i, R.burdenTot[c], { bold: true }));
-  xlBox(w1, r, 1, r, 6, 'head', XL_BLUE); w1.getRow(r).height = 22;
+  xlBox(w1, r, 1, r, 6, 'head', XL_BLUE); w1.getRow(r).height = 22; r += 2;
+  xlSection(w1, r, '※ 계산 방식'); r++;
+  FL.slice(8).forEach(it => {
+    xlPut(w1, r, 1, it[0], { bold: true, size: 9, h: 'left', indent: 1 });
+    w1.mergeCells(r, 2, r, NC);
+    xlPut(w1, r, 2, it[1], { size: 9, h: 'left', wrap: true, color: 'FF404040', indent: 1 });
+    xlBox(w1, r, 1, r, NC, 'data'); w1.getRow(r).height = 18; r++;
+  });
   w1.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
 
   /* ───── 시트 2: 정산 (① 판매내역 · ② 매출내역 · ③ 정산내역) ───── */
@@ -1294,6 +1310,17 @@ function buildSettleWorkbook(p) {
   wideRow(39, '미정산분', R.unsettled);
   wideRow(40, '전년도 이월금액', Number(x.carryMoney) || 0);
   wideRow(41, '최종정산금액', R.final);
+  xlSection(ws, 43, '※ 계산 방식');
+  FL.slice(0, 8).forEach((it, i) => {
+    const rr = 44 + i;
+    xlPut(ws, rr, 1, it[0], { bold: true, size: 9, h: 'left', indent: 1 });
+    ws.mergeCells(rr, 2, rr, 9);
+    xlPut(ws, rr, 2, it[1], { size: 9, h: 'left', wrap: true, color: 'FF404040', indent: 1 });
+    xlBox(ws, rr, 1, rr, 9, 'data');
+    ws.getRow(rr).height = it[1].length > 70 ? 28 : 18;
+  });
+  // 라벨 셀에 마우스를 올리면 계산식이 보이는 메모
+  [[22, 2], [23, 3], [24, 4], [25, 5], [39, 6], [41, 7]].forEach(m => { ws.getCell(m[0], 1).note = FL[m[1]][0] + '\n' + FL[m[1]][1]; });
   ws.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
   return wb;
 }
@@ -1618,18 +1645,25 @@ async function deleteStockGroup(el) {
 }
 
 
+function withNextYear(list) {
+  const ny = String(new Date().getFullYear() + 1);
+  const arr = (list || []).map(String);
+  if (!arr.includes(ny)) arr.push(ny);
+  return arr.sort((a, b) => b - a);
+}
 async function loadConfig() {
   const d = await getDoc('settings', 'config');
   if (d) {
     G.cfg.passwords = d.passwords || DEFAULT_PWS;
     G.cfg.items     = d.items     || DEFAULT_ITEMS;
     G.cfg.courses   = d.courses   || DEFAULT_COURSES;
-    G.cfg.seasons   = d.seasons   || DEFAULT_SEASONS;
+    G.cfg.seasons   = withNextYear(d.seasons || DEFAULT_SEASONS);
     G.cfg.defaults  = d.defaults  || DEFAULT_DEFAULTS;
     G.cfg.activeSeason = d.activeSeason || '';
     G.cfg.partners = d.partners || DEFAULT_PARTNERS.slice();
   } else {
     G.cfg.partners = DEFAULT_PARTNERS.slice();
+    G.cfg.seasons = withNextYear(DEFAULT_SEASONS);
     await setDoc('settings', 'config', {
       passwords: DEFAULT_PWS, items: DEFAULT_ITEMS,
       courses: DEFAULT_COURSES, seasons: DEFAULT_SEASONS, defaults: DEFAULT_DEFAULTS
@@ -1688,6 +1722,8 @@ async function loadAll() {
       if (!G.settleCfg) G.settleCfg = mergeSettleCfg(null);
     }
   } else { G.settlements = []; G.settleCfg = null; }
+  try { G.periods = await getDocs('dash_periods'); } catch (e) { console.warn('연도 정보 로드 실패', e); if (!G.periods) G.periods = []; }
+  if (G.role === 'admin') { try { await syncDashPeriods(); } catch (e) { console.warn('연도 동기화 실패', e); } }
   buildDispatchCache();
 }
 
@@ -1881,157 +1917,272 @@ function renderTab(t) {
 /* ═══════════════════════════════════════════════
    대시보드
    ═══════════════════════════════════════════════ */
-function renderVendorView() {
-  const { stock, defect } = calcStock();
-  const latestMap = {};
-  G.stockChecks.sort((a,b)=>(b.createdAt?.toDate?.()?.getTime()||0)-(a.createdAt?.toDate?.()?.getTime()||0));
-  G.stockChecks.forEach(c => { const k=`${c.item}_${c.size}`; if (!latestMap[k]) latestMap[k]=c; });
-  const latestCheck = G.stockChecks[0];
-  const latestLabel = latestCheck?.checkDate
-    ? `${latestCheck.checkDate} ${String(latestCheck.checkHour||0).padStart(2,'0')}시`
-    : (latestCheck?.weekId || '—');
 
-  let seasonBlocks = '';
-  ['동복','하복'].forEach(season => {
-    const items = getItemsBySeasonOrdered(season);
-    let rows = '';
-    items.forEach(item => {
-      const cfg = G.cfg.items[item];
-      if (!cfg) return;
-      let tIn = 0, tCur = 0, tDef = 0, tDisp = 0;
-      cfg.sizes.forEach((sz, si) => {
-        const inQty   = G.stockIn?.[item]?.[sz] || 0;
-        const actual  = latestMap[`${item}_${sz}`]?.actual;
-        const sysStock = stock[item]?.[sz] || 0;
-        const defQty  = defect[item]?.[sz] || 0;
-        const diff    = actual !== undefined ? inQty - actual : null;
 
-        // 현재고: 차이- → 실재고, 그 외 → 시스템재고
-        let curStock, curColor;
-        if (actual === undefined)           { curStock = sysStock; curColor = 'var(--accent)'; }
-        else if (diff !== null && diff < 0) { curStock = actual;   curColor = 'var(--err)'; }
-        else                               { curStock = sysStock; curColor = 'var(--ok)'; }
-
-        // 출고 = 입고수량 - 현재고 - 불량
-        const dispatched = inQty - curStock - defQty;
-        tIn += inQty; tCur += curStock; tDef += defQty; tDisp += dispatched;
-
-        rows += `<tr class="${si===0?'gc':''}">
-          ${si===0?`<td class="thd" rowspan="${cfg.sizes.length}" style="text-align:left;font-weight:700">${item}</td>`:''}
-          <td>${sz}</td>
-          <td style="text-align:center;font-weight:700;color:var(--accent)">${inQty}</td>
-          <td style="text-align:center;font-weight:700;color:${curColor}">${curStock}</td>
-          <td style="text-align:center;font-weight:700;color:var(--err)">${defQty > 0 ? defQty : '—'}</td>
-          <td style="text-align:center;font-weight:700">${dispatched > 0 ? dispatched : '—'}</td>
-        </tr>`;
-      });
-      rows += `<tr style="background:#f1f5f9">
-        <td style="font-weight:700">합계</td>
-        <td style="text-align:center;font-weight:700">${tIn}</td>
-        <td style="text-align:center;font-weight:700">${tCur}</td>
-        <td style="text-align:center;font-weight:700;color:var(--err)">${tDef > 0 ? tDef : '—'}</td>
-        <td style="text-align:center;font-weight:700">${tDisp > 0 ? tDisp : '—'}</td>
-      </tr>`;
-    });
-    seasonBlocks += `
-      <div class="isec">${season === '동복' ? '🧥' : '👕'} ${season}</div>
-      <div class="tw" style="margin-bottom:16px">
-        <table class="tb">
-          <thead><tr><th>품목</th><th>사이즈</th><th>입고수량</th><th>현재고</th><th>불량</th><th>출고</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
-  });
-
-  document.getElementById('tab-dashboard').innerHTML = `
-    <div class="ph">
-      <div class="pt">📊 재고 현황</div>
-      <div class="ps">실재고 기준: <strong>${latestLabel}</strong></div>
-    </div>
-    ${seasonBlocks}`;
+/* ═══════════════════════════════════════════════
+   연도별 대시보드 (관리자 · 업체 공통)
+   - 연도(학년도) = 정산 연도: 이전 정산 기준일 다음 날 ~ 이번 정산 기준일
+   - 전년도 이월 = 직전 시점 재고(정상+불량), 재고 = 이월 + 입고 − 출고 − 불량
+   ═══════════════════════════════════════════════ */
+function dashPeriods() { return (G.periods || []).slice().sort((a, b) => String(b.id).localeCompare(String(a.id))); }
+function localDateStr(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function checkNormalActual(c) {
+  const hasParts = c['창고'] !== undefined || c['교판실'] !== undefined || c['샘플'] !== undefined;
+  return hasParts ? (c['창고'] || 0) + (c['교판실'] || 0) + (c['샘플'] || 0) : Math.max(0, (c.actual || 0) - (c['불량'] || 0));
 }
+function latestChecksBySize(maxDate) {
+  const key = c => (c.checkDate || '0000-00-00') + '_' + pad2((c.checkHour === undefined || c.checkHour === null) ? 0 : c.checkHour);
+  const ts = c => (c.createdAt && c.createdAt.toDate) ? c.createdAt.toDate().getTime() : 0;
+  const list = (G.stockChecks || []).filter(c => !maxDate || !c.checkDate || c.checkDate <= maxDate)
+    .slice().sort((a, b) => key(a).localeCompare(key(b)) || ts(a) - ts(b));
+  const m = {};
+  list.forEach(c => { m[c.item + '_' + c.size] = c; });
+  return m;
+}
+// 업체 노출 재고: 조사 시점의 차이(= 정상 실재고 − 시스템 재고)가 마이너스면 그 부족분을 반영, 아니면 시스템 재고
+function vendorStockFor(stockObj, maxDate) {
+  const checks = latestChecksBySize(maxDate), cache = {}, out = {};
+  Object.keys(G.cfg.items).forEach(item => {
+    out[item] = {};
+    G.cfg.items[item].sizes.forEach(sz => {
+      const sys = (stockObj[item] && stockObj[item][sz]) || 0;
+      const c = checks[item + '_' + sz];
+      let qty = sys, tag = 'nocheck';
+      if (c && c.checkDate) {
+        const hr = (c.checkHour === undefined || c.checkHour === null) ? 23 : c.checkHour;
+        const k = c.checkDate + '_' + hr;
+        if (!cache[k]) cache[k] = calcStockAtTime(c.checkDate, hr).stock;
+        const sysAt = (cache[k][item] && cache[k][item][sz]) || 0;
+        const diff = checkNormalActual(c) - sysAt;
+        if (diff < 0) { qty = sys + diff; tag = 'actual'; } else { tag = 'sys'; }
+      }
+      out[item][sz] = { qty, tag };
+    });
+  });
+  return out;
+}
+function dashAdd(o, item, sz, v) { if (!o[item]) o[item] = {}; o[item][sz] = (o[item][sz] || 0) + v; }
+function dashPeriodCompute(p) {
+  const open = !p.end;
+  const prevAt = calcStockAtTime(addDays(p.start, -1), 23);
+  const endCalc = open ? calcStock() : calcStockAtTime(p.end, 23);
+  const inRange = ds => ds >= p.start && (open || ds <= p.end);
+  const inNet = {}, outNet = {};
+  (G.stockInHistory || []).forEach(h => {
+    if (!h.date || !inRange(h.date)) return;
+    dashAdd(inNet, h.item, h.size, (hKind(h) === 'in' ? 1 : -1) * (h.qty || 0));     // 입고(+) / 거래처 출고·불량 반납(-)
+  });
+  (G.dispatches || []).forEach(d => {
+    const dt = d.createdAt && d.createdAt.toDate ? d.createdAt.toDate() : null;
+    if (!dt || !inRange(localDateStr(dt))) return;
+    const q = d.qty || 1;
+    if (d.type === '출고' || d.type === '교환출고') dashAdd(outNet, d.item, d.size, q);
+    else if (d.type === '반품' || d.type === '반품입고' || d.type === '교환반납') dashAdd(outNet, d.item, d.size, -q);
+  });
+  const vend = vendorStockFor(endCalc.stock, p.end || '');
+  const g = (o, item, sz) => (o[item] && o[item][sz]) || 0;
+  const data = {};
+  Object.keys(G.cfg.items).forEach(item => {
+    data[item] = {};
+    G.cfg.items[item].sizes.forEach(sz => {
+      data[item][sz] = {
+        carry: g(prevAt.stock, item, sz) + g(prevAt.defect, item, sz),
+        inQty: g(inNet, item, sz), out: g(outNet, item, sz),
+        stock: g(endCalc.stock, item, sz), defect: g(endCalc.defect, item, sz),
+        vendor: vend[item][sz].qty, tag: vend[item][sz].tag
+      };
+    });
+  });
+  return data;
+}
+function dashLegacyCompute() {      // 정산 연도가 없을 때: 전체 누적 기준(이월 없음)
+  const cs = calcStock();
+  const outNet = {};
+  (G.dispatches || []).forEach(d => {
+    const q = d.qty || 1;
+    if (d.type === '출고' || d.type === '교환출고') dashAdd(outNet, d.item, d.size, q);
+    else if (d.type === '반품' || d.type === '반품입고' || d.type === '교환반납') dashAdd(outNet, d.item, d.size, -q);
+  });
+  const vend = vendorStockFor(cs.stock, '');
+  const g = (o, item, sz) => (o && o[item] && o[item][sz]) || 0;
+  const data = {};
+  Object.keys(G.cfg.items).forEach(item => {
+    data[item] = {};
+    G.cfg.items[item].sizes.forEach(sz => {
+      data[item][sz] = { carry: null, inQty: g(G.stockIn, item, sz) - g(G.defectOut, item, sz), out: g(outNet, item, sz),
+        stock: g(cs.stock, item, sz), defect: g(cs.defect, item, sz), vendor: vend[item][sz].qty, tag: vend[item][sz].tag };
+    });
+  });
+  return data;
+}
+function dashSelected() {
+  const ps = dashPeriods();
+  if (!ps.length) return { period: null, data: dashLegacyCompute(), hasCarry: false };
+  let sel = G._dashSel;
+  if (!sel || !ps.find(q => q.id === sel)) sel = (ps.find(q => !q.closed) || ps[0]).id;
+  G._dashSel = sel;
+  const period = ps.find(q => q.id === sel);
+  const data = (period.closed && period.dash) ? period.dash : dashPeriodCompute(period);
+  return { period, data, hasCarry: true };
+}
+function dashSel(id) { G._dashSel = id; renderDashboard(); }
+function dashTabsHtml(period, showStatus) {
+  const ps = dashPeriods();
+  if (!ps.length) return '';
+  const tabs = ps.map(q => '<button class="ttab ' + (period && q.id === period.id ? 'active' : '') + '" data-id="' + escA(q.id) + '" onclick="dashSel(this.dataset.id)">' +
+    escA(q.id) + '학년도' + (showStatus ? (q.closed ? ' · 정산완료' : ' · 진행 중') : '') + '</button>').join('');
+  return '<div class="card" style="margin-bottom:12px;padding-bottom:0"><div class="ttabs" style="margin-bottom:0">' + tabs + '</div></div>' +
+    '<div style="font-size:12px;color:var(--muted);margin:0 0 12px">' + escA(period.id) + '학년도 기간 <strong>' + escA(period.start) + ' ~ ' + (period.end ? escA(period.end) : (showStatus ? '진행 중' : '현재')) + '</strong>' +
+    ' · 전년도 이월 = 직전 시점 재고(정상+불량) · 재고 = 이월 + 입고 − 출고 − 불량</div>';
+}
+const DASH_ZERO = { carry: 0, inQty: 0, out: 0, stock: 0, defect: 0, vendor: 0, tag: 'nocheck' };
 
-function renderDashboard() {
-  if (G.role === 'vendor') { renderVendorView(); return; }
-  const { stock, defect } = calcStock();
-  // 업체노출 계산용 최신 실재고 맵
-  const latestCheckMap = {};
-  G.stockChecks.sort((a,b)=>(b.createdAt?.toDate?.()?.getTime()||0)-(a.createdAt?.toDate?.()?.getTime()||0));
-  G.stockChecks.forEach(c => { const k=`${c.item}_${c.size}`; if (!latestCheckMap[k]) latestCheckMap[k]=c; });
-  const totalDispatches = G.dispatches.filter(d => d.type === '출고').length;
-  const vStudents = visStudents();
-  const totalStudents = vStudents.length;
-  const missingCount = vStudents.filter(s => getMissingItems(s).length > 0).length;
-  const pendingStudentIds = new Set(G.dispatches.filter(d => d.type === '미수령').map(d => d.studentId));
-  const activeStudentIds  = new Set(vStudents.filter(s => !s.withdrawn && !s.isTemporaryException).map(s => s.id));
-  const pendingCount = G.dispatches.filter(d => d.type === '미수령' && activeStudentIds.has(d.studentId)).length;
-
-  let seasonBlocks = '';
-  ['동복','하복'].forEach(season => {
+function dashAdminBlocks(data, hasCarry) {
+  let out = '';
+  ['동복', '하복'].forEach(season => {
     const items = getItemsBySeasonOrdered(season);
     let itemRows = '';
     items.forEach(item => {
       const cfg = G.cfg.items[item];
       if (!cfg) return;
       const sizes = cfg.sizes;
-      const totCell = (n, extra='') => `<td style="font-weight:700;background:#f1f5f9;${extra}">${n}</td>`;
-
-      const inVals  = sizes.map(sz => G.stockIn?.[item]?.[sz] || 0);
-      const outVals = sizes.map(sz => {
-        const out = G.dispatches.filter(d => d.item===item && d.size===sz && (d.type==='출고'||d.type==='교환출고')).reduce((s,d)=>s+(d.qty||1),0);
-        const ret = G.dispatches.filter(d => d.item===item && d.size===sz && (d.type==='반품'||d.type==='반품입고'||d.type==='교환반납')).reduce((s,d)=>s+(d.qty||1),0);
-        return out - ret;
+      const D = sz => (data[item] && data[item][sz]) || DASH_ZERO;
+      const sum = arr => arr.reduce((a, b) => a + b, 0);
+      const totCell = (n, extra) => '<td style="font-weight:700;background:#f1f5f9;' + (extra || '') + '">' + n + '</td>';
+      const plain = v => '<td>' + v + '</td>';
+      const carryV = sizes.map(sz => D(sz).carry || 0), inV = sizes.map(sz => D(sz).inQty), outV = sizes.map(sz => D(sz).out);
+      const stV = sizes.map(sz => D(sz).stock), defV = sizes.map(sz => D(sz).defect), vV = sizes.map(sz => D(sz));
+      const rows = [];
+      if (hasCarry) rows.push(['<td class="thd" style="color:#64748b">전년도 이월</td>', carryV.map(v => '<td style="color:#64748b">' + v + '</td>').join('') + totCell(sum(carryV)), 'background:#f8fafc']);
+      rows.push(['<td class="thd">입고</td>', inV.map(plain).join('') + totCell(sum(inV))]);
+      rows.push(['<td class="thd">출고</td>', outV.map(plain).join('') + totCell(sum(outV))]);
+      rows.push(['<td class="thd" style="color:var(--accent)">재고</td>', stV.map(s => '<td' + (s <= 0 ? ' class="neg"' : (s <= 5 ? ' style="background:#fef3c7"' : '')) + '>' + s + '</td>').join('') + totCell(sum(stV))]);
+      rows.push(['<td class="thd" style="color:var(--err)">불량</td>', defV.map(plain).join('') + totCell(sum(defV))]);
+      rows.push(['<td class="thd" style="background:#f0fdf4;color:#166534;font-size:11px">📢 업체노출</td>',
+        vV.map(v => '<td style="font-weight:700;color:' + (v.tag === 'actual' ? 'var(--err)' : (v.tag === 'sys' ? 'var(--ok)' : 'var(--accent)')) + ';background:#f0fdf4">' + v.vendor + '</td>').join('') +
+        totCell(sum(vV.map(v => v.vendor)), 'background:#dcfce7;color:#166534;')]);
+      rows.forEach((r, i) => {
+        itemRows += '<tr' + (i === 0 ? ' class="gc"' : '') + (r[2] ? ' style="' + r[2] + '"' : '') + '>' +
+          (i === 0 ? '<td class="thd" rowspan="' + rows.length + '" style="text-align:left">' + escA(item) + '</td>' : '') + r[0] + r[1] + '</tr>';
       });
-      const stVals  = sizes.map(sz => stock[item]?.[sz] || 0);
-      const defVals = sizes.map(sz => defect[item]?.[sz] || 0);
-
-      // 업체 노출 수량 계산 (renderVendorView 동일 로직)
-      const vendorVals = sizes.map(sz => {
-        const actual  = latestCheckMap[`${item}_${sz}`]?.actual;
-        const sysStock = stock[item]?.[sz] || 0;
-        const inQty   = G.stockIn?.[item]?.[sz] || 0;
-        const diff    = actual !== undefined ? inQty - actual : null;
-        if (actual === undefined)           return { qty: sysStock, color: 'var(--accent)' };
-        else if (diff !== null && diff < 0) return { qty: actual,   color: 'var(--err)' };
-        else                                return { qty: sysStock, color: 'var(--ok)' };
-      });
-
-      const sum = arr => arr.reduce((a,b)=>a+b, 0);
-      const inRow  = inVals.map(v => `<td>${v}</td>`).join('') + totCell(sum(inVals));
-      const outRow = outVals.map(v => `<td>${v}</td>`).join('') + totCell(sum(outVals));
-      const stRow  = stVals.map(s => `<td${s<=0?' class="neg"':s<=5?' style="background:#fef3c7"':''}>${s}</td>`).join('') + totCell(sum(stVals));
-      const defRow = defVals.map(v => `<td>${v}</td>`).join('') + totCell(sum(defVals));
-      const vendorRow = vendorVals.map(v => `<td style="font-weight:700;color:${v.color};background:#f0fdf4">${v.qty}</td>`).join('')
-        + totCell(sum(vendorVals.map(v=>v.qty)), 'background:#dcfce7;color:#166534;');
-
-      itemRows += `
-        <tr class="gc"><td class="thd" rowspan="5" style="text-align:left">${item}</td><td class="thd">입고</td>${inRow}</tr>
-        <tr><td class="thd">출고</td>${outRow}</tr>
-        <tr><td class="thd" style="color:var(--accent)">재고</td>${stRow}</tr>
-        <tr><td class="thd" style="color:var(--err)">불량</td>${defRow}</tr>
-        <tr><td class="thd" style="background:#f0fdf4;color:#166534;font-size:11px">📢 업체노출</td>${vendorRow}</tr>`;
     });
-    const sizes = items.length > 0 ? G.cfg.items[items[0]]?.sizes || [] : [];
-    seasonBlocks += `
-      <div class="isec">${season === '동복' ? '🧥' : '👕'} ${season}</div>
-      <div class="tw" style="margin-bottom:16px">
-        <table class="tb">
-          <thead><tr><th>품목</th><th>구분</th>${sizes.map(s=>`<th>${s}</th>`).join('')}<th style="background:#e2e8f0">합계</th></tr></thead>
-          <tbody>${itemRows}</tbody>
-        </table>
-      </div>`;
+    const sizes = items.length > 0 ? (G.cfg.items[items[0]] ? G.cfg.items[items[0]].sizes : []) : [];
+    out += '<div class="isec">' + (season === '동복' ? '🧥' : '👕') + ' ' + season + '</div>' +
+      '<div class="tw" style="margin-bottom:16px"><table class="tb"><thead><tr><th>품목</th><th>구분</th>' + sizes.map(s => '<th>' + escA(s) + '</th>').join('') +
+      '<th style="background:#e2e8f0">합계</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>';
   });
-
-  document.getElementById('tab-dashboard').innerHTML = `
-    <div class="ph"><div class="pt">📊 대시보드</div><div class="ps">단체복 입출고 현황 한눈에 보기${getActiveSeason() ? ' · 운영 연도 ' + getActiveSeason() + '년' : ''}</div></div>
-    <div class="stat-grid">
-      <div class="sc"><div class="sc-l">등록 학생</div><div class="sc-v" style="color:var(--accent)">${totalStudents}</div><div class="sc-s">명</div></div>
-      <div class="sc"><div class="sc-l">총 출고 건수</div><div class="sc-v">${totalDispatches}</div><div class="sc-s">건</div></div>
-      <div class="sc"><div class="sc-l">미수령 학생</div><div class="sc-v" style="color:${missingCount>0?'var(--err)':'var(--ok)'}">${missingCount}</div><div class="sc-s">명</div></div>
-      <div class="sc"><div class="sc-l">재고부족 대기</div><div class="sc-v" style="color:${pendingCount>0?'var(--warn)':'var(--ok)'}">${pendingCount}</div><div class="sc-s">건</div></div>
-    </div>
-    ${seasonBlocks}`;
+  return out;
 }
+
+function renderDashboard() {
+  if (G.role === 'vendor') { renderVendorView(); return; }
+  const sel = dashSelected();
+  const totalDispatches = G.dispatches.filter(d => d.type === '출고').length;
+  const vStudents = visStudents();
+  const totalStudents = vStudents.length;
+  const missingCount = vStudents.filter(s => getMissingItems(s).length > 0).length;
+  const activeStudentIds = new Set(vStudents.filter(s => !s.withdrawn && !s.isTemporaryException).map(s => s.id));
+  const pendingCount = G.dispatches.filter(d => d.type === '미수령' && activeStudentIds.has(d.studentId)).length;
+  const hint = (!sel.period && isAdmin()) ? '<div style="font-size:11px;color:var(--muted);margin:-4px 0 12px">정산 메뉴에서 정산 연도를 만들면 학년도별로 나눠 볼 수 있어요.</div>' : '';
+  document.getElementById('tab-dashboard').innerHTML =
+    '<div class="ph"><div class="pt">📊 대시보드</div><div class="ps">단체복 입출고 현황 한눈에 보기' + (getActiveSeason() ? ' · 운영 연도 ' + getActiveSeason() + '년' : '') + '</div></div>' +
+    dashTabsHtml(sel.period, true) + hint +
+    '<div class="stat-grid">' +
+    '<div class="sc"><div class="sc-l">등록 학생</div><div class="sc-v" style="color:var(--accent)">' + totalStudents + '</div><div class="sc-s">명</div></div>' +
+    '<div class="sc"><div class="sc-l">총 출고 건수</div><div class="sc-v">' + totalDispatches + '</div><div class="sc-s">건</div></div>' +
+    '<div class="sc"><div class="sc-l">미수령 학생</div><div class="sc-v" style="color:' + (missingCount > 0 ? 'var(--err)' : 'var(--ok)') + '">' + missingCount + '</div><div class="sc-s">명</div></div>' +
+    '<div class="sc"><div class="sc-l">재고부족 대기</div><div class="sc-v" style="color:' + (pendingCount > 0 ? 'var(--warn)' : 'var(--ok)') + '">' + pendingCount + '</div><div class="sc-s">건</div></div>' +
+    '</div>' + dashAdminBlocks(sel.data, sel.hasCarry);
+}
+
+function renderVendorView() {
+  const sel = dashSelected();
+  const hasCarry = sel.hasCarry;
+  const latestChk = listCheckSessions()[0];
+  const latestLabel = latestChk ? latestChk.label : '—';
+  let blocks = '';
+  ['동복', '하복'].forEach(season => {
+    const items = getItemsBySeasonOrdered(season);
+    let rows = '';
+    items.forEach(item => {
+      const cfg = G.cfg.items[item];
+      if (!cfg) return;
+      let tC = 0, tIn = 0, tCur = 0, tDef = 0, tDisp = 0;
+      cfg.sizes.forEach((sz, si) => {
+        const d = (sel.data[item] && sel.data[item][sz]) || DASH_ZERO;
+        const carry = hasCarry ? (d.carry || 0) : 0;
+        const disp = carry + d.inQty - d.vendor - d.defect;           // 출고 = (이월 + 입고) − 현재고 − 불량
+        tC += carry; tIn += d.inQty; tCur += d.vendor; tDef += d.defect; tDisp += disp;
+        rows += '<tr class="' + (si === 0 ? 'gc' : '') + '">' +
+          (si === 0 ? '<td class="thd" rowspan="' + cfg.sizes.length + '" style="text-align:left;font-weight:700">' + escA(item) + '</td>' : '') +
+          '<td>' + escA(sz) + '</td>' +
+          (hasCarry ? '<td style="text-align:center;font-weight:700;color:#64748b">' + carry + '</td>' : '') +
+          '<td style="text-align:center;font-weight:700;color:var(--accent)">' + d.inQty + '</td>' +
+          '<td style="text-align:center;font-weight:700;color:var(--accent)">' + d.vendor + '</td>' +
+          '<td style="text-align:center;font-weight:700;color:var(--err)">' + (d.defect > 0 ? d.defect : '—') + '</td>' +
+          '<td style="text-align:center;font-weight:700">' + (disp > 0 ? disp : '—') + '</td></tr>';
+      });
+      rows += '<tr style="background:#f1f5f9"><td style="font-weight:700">합계</td>' +
+        (hasCarry ? '<td style="text-align:center;font-weight:700">' + tC + '</td>' : '') +
+        '<td style="text-align:center;font-weight:700">' + tIn + '</td><td style="text-align:center;font-weight:700">' + tCur + '</td>' +
+        '<td style="text-align:center;font-weight:700;color:var(--err)">' + (tDef > 0 ? tDef : '—') + '</td>' +
+        '<td style="text-align:center;font-weight:700">' + (tDisp > 0 ? tDisp : '—') + '</td></tr>';
+    });
+    blocks += '<div class="isec">' + (season === '동복' ? '🧥' : '👕') + ' ' + season + '</div>' +
+      '<div class="tw" style="margin-bottom:16px"><table class="tb"><thead><tr><th>품목</th><th>사이즈</th>' + (hasCarry ? '<th>전년도 이월</th>' : '') +
+      '<th>입고수량</th><th>현재고</th><th>불량</th><th>출고</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  });
+  document.getElementById('tab-dashboard').innerHTML =
+    '<div class="ph"><div class="pt">📊 재고 현황</div><div class="ps">실재고 기준: <strong>' + escA(latestLabel) + '</strong></div></div>' +
+    dashTabsHtml(sel.period, false) + blocks;
+}
+
+/* ── 연도 정보 동기화: 업체 등 모든 역할이 읽을 수 있는 최소 정보(기간·고정 수량)만 별도 보관 ── */
+async function syncDashPeriods() {
+  if (G.role !== 'admin') return;
+  const have = {};
+  (G.periods || []).forEach(q => { have[q.id] = q; });
+  for (const s of (G.settlements || [])) {
+    const cur = have[s.id];
+    const same = cur && cur.start === s.start && (cur.end || null) === (s.end || null) && !!cur.closed === !!s.closed;
+    if (same) continue;
+    let dash = cur ? (cur.dash || null) : null;
+    if (s.closed && !dash) { try { dash = dashPeriodCompute({ start: s.start, end: s.end }); } catch (e) { dash = null; } }
+    if (!s.closed) dash = null;
+    const doc = { start: s.start, end: s.end || null, closed: !!s.closed, dash };
+    await db.collection('dash_periods').doc(s.id).set(doc);
+    have[s.id] = { id: s.id, ...doc };
+  }
+  G.periods = Object.values(have);
+}
+
+/* ── 정산 계산 방식 설명 (화면 · 엑셀 공통) ── */
+function settleFormulaLines(x, R) {
+  const bp = (x.burdenPct === undefined || x.burdenPct === null) ? 50 : x.burdenPct;
+  const part = bp === 50 ? '÷ 2' : '× ' + bp + '%';
+  const vaCnt = (x.ledger && x.ledger.vaCount) || 0;
+  return [
+    ['판매량', '통합매출장 금액 합계 ÷ 판매단가'],
+    ['업체분 / 학원분', '업체분 = 판매량 × 업체원가 · 학원분 = 판매량 × 학원 단가 (학원 단가 = 판매가 − 업체원가)'],
+    ['매출액 [A]', '학원분 합계 (동복 계 / 하복 계)'],
+    ['카드수수료 [B]', '카드매출 × ' + x.cardRate + '% ' + part + '  →  ' + fmtN(R.pay['카드'].sum) + ' × ' + x.cardRate + '% ' + part + ' = ' + fmtN(R.cardFee.sum)],
+    ['가상계좌 수수료 [C]', '가상계좌 결제 건수 × ' + fmtN(x.vaFee) + '원 ' + part + '  →  ' + fmtN(vaCnt) + '건 × ' + fmtN(x.vaFee) + '원 ' + part + ' = ' + fmtN(R.va.sum) + ' (동복 칸에서 차감)'],
+    ['학원 수익분', '[A] − [B] − [C]'],
+    ['미정산분', '학원 수익분 − 임대료 합계 (월별 임대료 12개월 합)'],
+    ['최종정산금액', '미정산분 + 전년도 이월금액'],
+    ['입고수량', '이월 + 입고 − 거래처 출고 − 불량 반납 (세부내역 합계)'],
+    ['매출대비재고', '입고수량 − 판매량'],
+    ['차 / 상계 후 차', '차 = 실재고 − 매출대비재고  ·  상계 후 차 = 차 − 학원부담']
+  ];
+}
+function settleFormulaHtml(x, R) {
+  const rows = settleFormulaLines(x, R).map(l => '<tr><td style="font-weight:700;white-space:nowrap;vertical-align:top;padding:5px 14px 5px 0">' + escA(l[0]) + '</td><td style="padding:5px 0;line-height:1.6">' + escA(l[1]) + '</td></tr>').join('');
+  return '<div class="card" style="margin-bottom:14px"><div class="ct">📐 계산 방식</div>' +
+    '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">아래 숫자는 지금 설정과 업로드된 통합매출장 기준이에요.</div>' +
+    '<table style="font-size:12px;border-collapse:collapse;width:100%"><tbody>' + rows + '</tbody></table></div>';
+}
+
+
 
 /* ═══════════════════════════════════════════════
    출고관리
@@ -2175,6 +2326,9 @@ async function quickRegisterAndDispatch() {
   if (!sno)    { showToast('학번을 입력해주세요. (필수)','w'); return; }
   if (!season) { showToast('시즌을 선택해주세요.','w'); return; }
   if (!course) { showToast('과정을 선택해주세요.','w'); return; }
+
+  const actQ = getActiveSeason();
+  if (actQ && String(season) !== actQ) { showToast(`운영 연도(${actQ}년)와 다른 시즌은 이 화면에서 바로 출고할 수 없어요. 학생명단 > 수기 등록으로 등록해 주세요.`, 'w'); return; }
 
   // 학번 중복 체크
   const dupSno = G.students.find(s => s.studentNo === sno && String(s.season||'') === season);
@@ -4048,7 +4202,8 @@ async function addStudentManual() {
   try {
     await addDoc('students', { name, examNo: exam||'', studentNo: sno||'', course, season, exceptions:{}, memo:'' });
     await loadAll();
-    showToast(`${name} 등록 완료`, 's');
+    const act = getActiveSeason();
+    showToast(`${name} 등록 완료` + ((act && String(season) !== act) ? ` — 운영 연도(${act}년)와 달라서 출고관리·미수령관리에는 보이지 않아요 (정산 > 운영 연도 설정에서 변경)` : ''), (act && String(season) !== act) ? 'w' : 's');
     ['m_name','m_exam','m_sno'].forEach(id => { const el=document.getElementById(id); if(el) el.value=''; });
     renderStudents();
   } catch(e) { showToast('오류: '+e.message,'e'); }
@@ -4666,6 +4821,7 @@ function exportDispatchHistory() {
    ═══════════════════════════════════════════════ */
 let settingsTabSel = 'course';
 function renderSettings() {
+  if (settingsTabSel === 'settle') settingsTabSel = 'course';
   if (!isAdmin()) { document.getElementById('tab-settings').innerHTML='<div class="notice">관리자만 접근 가능합니다.</div>'; return; }
   const el = document.getElementById('tab-settings');
   let bodyHtml;
@@ -4771,9 +4927,6 @@ function renderSettings() {
         </div>
         <div id="def-msg" style="font-size:12px;margin-top:8px"></div>
       </div>`;
-  } else if (settingsTabSel === 'settle') {
-    bodyHtml = '<div class="ibox">💰 정산 설정(판매가 · 업체원가 · 학원 단가 · 수수료 · 거래처)은 <strong>정산 메뉴 &gt; ⚙️ 설정</strong>으로 옮겼어요.</div><button class="btn bp" onclick="goSettleSettings()">정산 설정 열기</button>';
-
   } else if (settingsTabSel === 'yeardata') {
     // 연도별 데이터: 운영 연도 설정 + 다운로드 + 백업/리셋
     const seasons = (G.cfg.seasons || []).map(String);
@@ -4837,9 +4990,8 @@ function renderSettings() {
 `;
     bodyHtml = yearTopHtml + `
       <div class="ibox">
-        📅 연도별로 데이터를 백업하고 새 시즌을 시작할 수 있습니다.<br>
-        <strong>백업</strong>: 현재 학생명단·출고이력·재고를 연도 단위로 저장<br>
-        <strong>리셋</strong>: 백업 완료 후 현재 데이터 초기화 (백업본은 그대로 유지)
+        📅 새 시즌은 <strong>정산 메뉴의 정산 완료</strong>로 시작돼요. 이력은 지우지 않고 학년도 탭으로 나뉘어요.<br>
+        <strong>백업</strong>: 현재 학생명단·출고이력·재고를 저장해요. 데이터가 많으면 저장에 실패할 수 있어서, 위의 <strong>연도별 데이터 다운로드(엑셀)</strong>를 권장해요.
       </div>
 
       <!-- 백업하기 -->
@@ -4858,17 +5010,6 @@ function renderSettings() {
         </div>
         <div style="font-size:11px;color:var(--muted);margin-top:8px">
           ⚠ 백업은 현재 데이터를 복사만 합니다. 현재 데이터는 삭제되지 않아요.
-        </div>
-      </div>
-
-      <!-- 리셋하기 -->
-      <div style="background:#fff5f5;border:1px solid #fecaca;border-radius:10px;padding:16px;margin-bottom:14px">
-        <div style="font-weight:700;font-size:13px;margin-bottom:6px;color:var(--err)">🗑 새 시즌 리셋</div>
-        <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
-          백업 완료 후 실행하세요. 학생명단·출고이력·재고가 모두 초기화됩니다.
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn be" onclick="doSeasonReset()">⚠ 새 시즌 리셋 (전체 초기화)</button>
         </div>
       </div>
 
@@ -4912,7 +5053,6 @@ function renderSettings() {
         <button class="ttab ${settingsTabSel==='items'?'active':''}"     onclick="selSettingsTab('items')">👕 사이즈 관리</button>
         <button class="ttab ${settingsTabSel==='season'?'active':''}"    onclick="selSettingsTab('season')">📅 시즌·기본값</button>
         <button class="ttab ${settingsTabSel==='password'?'active':''}"  onclick="selSettingsTab('password')">🔐 비밀번호</button>
-        <button class="ttab ${settingsTabSel==='settle'?'active':''}"    onclick="selSettingsTab('settle')">💰 정산설정</button>
         <button class="ttab ${settingsTabSel==='yeardata'?'active':''}"  onclick="selSettingsTab('yeardata')">🗄 연도별 데이터</button>
       </div>
       ${bodyHtml}
@@ -4977,22 +5117,10 @@ async function doBackup() {
     });
     showToast(`${year}년 백업 완료! 🎉`, 's');
     loadBackupList();
-  } catch(e) { showToast('백업 실패: '+e.message, 'e'); }
+  } catch(e) { showToast(/exceed|too large|size|1048576/i.test(String(e.message)) ? '데이터가 커서 백업하지 못했어요. 위의 연도별 데이터 다운로드(엑셀)를 사용해 주세요.' : '백업 실패: ' + e.message, 'e'); }
 }
 
-async function doSeasonReset() {
-  if (!confirm('⚠️ 새 시즌 리셋\n\n학생명단, 출고이력, 재고가 모두 초기화됩니다.\n반드시 백업을 먼저 완료하세요!\n\n정말 진행하시겠습니까?')) return;
-  if (!confirm('⚠️ 마지막 확인!\n\n이 작업은 되돌릴 수 없습니다.\n초기화를 진행합니까?')) return;
-  showToast('초기화 중...', 'w');
-  try {
-    for (const col of ['students','dispatches','stock_in','stock_checks']) {
-      await batchDeleteAll(col);
-    }
-    await loadAll();
-    showToast('새 시즌 리셋 완료! 새 학생명단을 업로드해주세요.', 's');
-    switchTab('dashboard');
-  } catch(e) { showToast('초기화 실패: '+e.message, 'e'); }
-}
+
 
 async function exportBackupExcel(backupId) {
   try {
