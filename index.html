@@ -1116,6 +1116,15 @@ function xlPut(ws, r, c, v, o) {
   if (typeof v === 'number') cell.numFmt = Number.isInteger(v) ? XL_NUM : XL_NUM1;
   return cell;
 }
+function xlRich(ws, r, c, main, subText, o) {
+  o = o || {};
+  const cell = ws.getCell(r, c);
+  const f = (size, bold, argb) => ({ name: XL_FONT, size, bold, color: { argb: argb || 'FF000000' } });
+  cell.value = { richText: [{ text: main, font: f(10, true) }, { text: '\n' + subText, font: f(8, false, 'FF595959') }] };
+  cell.alignment = { horizontal: 'right', vertical: 'middle', wrapText: true, indent: 1 };
+  if (o.fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: o.fill } };
+  return cell;
+}
 function xlBox(ws, r1, c1, r2, c2, kind, fill) {
   const th = { style: 'thin', color: { argb: 'FF000000' } }, dt = { style: 'dotted', color: { argb: 'FF808080' } };
   for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
@@ -1147,39 +1156,32 @@ function buildSettleWorkbook(p) {
   wb.creator = 'QUETTA'; wb.created = new Date();
 
   /* ───── 시트 1: 판매량 (재고현황 · 세부내역 · 학원부담) ───── */
-  const NC = 11;
+  const NC = 9;
   const src = x.realSource === 'system' ? 'system' : 'check';
+  const srcName = src === 'system' ? '시스템 재고' : '실재고 조사';
   const w1 = wb.addWorksheet('판매량', { views: [{ showGridLines: false }] });
-  [16, 28, 12, 12, 14, 15, 10, 15, 10, 12, 13].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
+  [16, 28, 13, 13, 15, 17, 10, 13, 15].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
   xlTitle(w1, p.id + '년 QUETTA 단체복 판매량 (' + period + ')', NC);
   xlPut(w1, 2, NC - 1, '매출기준일', { size: 9, color: 'FF595959', h: 'right' });
   xlPut(w1, 2, NC, dotted(endTxt), { size: 9, color: 'FF595959' });
-  xlSection(w1, 3, 'A. 재고현황 (정산 반영 기준: ' + (src === 'system' ? '시스템 재고' : '실재고 조사') + ')');
-  const SELF = 'FFDBEAFE';
-  ['구분', '판매단가', '판매량', '입고수량', '매출대비재고',
-    '실재고 조사\n(정상+불량)' + (src === 'check' ? '\n✓ 정산 반영' : ''), '차',
-    '시스템 재고\n(정상+불량)' + (src === 'system' ? '\n✓ 정산 반영' : ''), '차',
-    '학원부담', '상계 후 차\n(반영 기준)'].forEach((t, i) => {
-    xlHead(w1, 4, i + 1, 4, i + 1, t);
-    if ((i === 5 || i === 6) && src === 'check') w1.getCell(4, i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SELF } };
-    if ((i === 7 || i === 8) && src === 'system') w1.getCell(4, i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SELF } };
-  });
-  w1.getRow(4).height = 46;
+  xlSection(w1, 3, 'A. 재고현황 (실재고 기준: ' + srcName + ')');
+  ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고\n(' + srcName + ')', '차', '학원부담', '상계 후 차'].forEach((t, i) => xlHead(w1, 4, i + 1, 4, i + 1, t));
+  w1.getRow(4).height = 34;
   C.forEach((c, i) => {
     const r = 5 + i;
     xlPut(w1, r, 1, L[c]); xlPut(w1, r, 2, R.sale[c].sell, { bold: true }); xlPut(w1, r, 3, R.qty[c]); xlPut(w1, r, 4, R.inTotal[c]);
     xlPut(w1, r, 5, R.expected[c]);
-    const f1 = src === 'check' ? 'FFEEF3FD' : undefined, f2 = src === 'system' ? 'FFEEF3FD' : undefined;
-    xlPut(w1, r, 6, R.realCheck[c] ? R.realCheck[c].total : '', { fill: f1 });
-    xlPut(w1, r, 7, R.diffCheck[c] !== null ? R.diffCheck[c] : '', { fill: f1 });
-    xlPut(w1, r, 8, R.realSystem[c] ? R.realSystem[c].total : '', { fill: f2 });
-    xlPut(w1, r, 9, R.diffSystem[c] !== null ? R.diffSystem[c] : '', { fill: f2 });
-    xlPut(w1, r, 10, R.burdenTot[c]);
-    xlPut(w1, r, 11, R.diffAfter[c] !== null ? R.diffAfter[c] : '', { bold: true });
-    xlBox(w1, r, 1, r, NC, 'data'); w1.getRow(r).height = 20;
+    const rr = R.real[c];
+    if (rr) xlRich(w1, r, 6, fmtN(rr.total), '정상 ' + fmtN(rr.normal) + ' + 불량 ' + fmtN(rr.def)); else xlPut(w1, r, 6, '');
+    xlPut(w1, r, 7, R.diff[c] !== null ? R.diff[c] : '');
+    xlPut(w1, r, 8, R.burdenTot[c]);
+    xlPut(w1, r, 9, R.diffAfter[c] !== null ? R.diffAfter[c] : '', { bold: true });
+    xlBox(w1, r, 1, r, NC, 'data'); w1.getRow(r).height = 32;
   });
-  const chkLabel = x.checkKey ? x.checkKey.replace('_', ' ') + '시' : '조사 없음';
-  xlPut(w1, 9, 1, '※ 실재고 조사: ' + chkLabel + ' / 시스템 재고: ' + (p.closed ? '정산 기준일' : (p.end ? p.end + ' 기준' : '현재(대시보드 재고와 동일)')) + ' / 차 = 실재고 − 매출대비재고', { h: 'left', size: 9, color: 'FF595959' });
+  const basisNote = src === 'system'
+    ? '시스템 재고: ' + (p.closed ? '정산 기준일' : (p.end ? p.end + ' 기준' : '현재(대시보드 재고와 동일)'))
+    : '실재고 조사: ' + (x.checkKey ? x.checkKey.replace('_', ' ') + '시' : '조사 없음');
+  xlPut(w1, 9, 1, '※ ' + basisNote + ' / 차 = 실재고 − 매출대비재고 / 상계 후 차 = 차 − 학원부담', { h: 'left', size: 9, color: 'FF595959' });
 
   xlSection(w1, 10, 'B. 세부내역');
   xlHead(w1, 11, 1, 11, 1, '일자'); xlHead(w1, 11, 2, 11, 2, '구분 · 입고/출고처');
@@ -1225,7 +1227,7 @@ function buildSettleWorkbook(p) {
   w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, '학원 부담 계', { bold: true });
   C.forEach((c, i) => xlPut(w1, r, 3 + i, R.burdenTot[c], { bold: true }));
   xlBox(w1, r, 1, r, 6, 'head', XL_BLUE); w1.getRow(r).height = 22;
-  w1.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
+  w1.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
 
   /* ───── 시트 2: 정산 (① 판매내역 · ② 매출내역 · ③ 정산내역) ───── */
   const ws = wb.addWorksheet('정산', { views: [{ showGridLines: false }] });
@@ -1320,8 +1322,9 @@ function sExportPlain(p) {
   const x = settleCtx(p), R = computeSettle(x);
   const C = SETTLE_CATS, L = SETTLE_LABEL;
   const a1 = [[p.id + '년 QUETTA 단체복 판매량 (' + p.start + ' ~ ' + (p.end || '진행 중') + ')'], [],
-    ['A. 재고현황 (정산 반영 기준: ' + (x.realSource === 'system' ? '시스템 재고' : '실재고 조사') + ')'], ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고 조사(정상+불량)', '차(조사)', '시스템 재고(정상+불량)', '차(시스템)', '학원부담', '상계 후 차(반영 기준)']];
-  C.forEach(c => a1.push([L[c], R.sale[c].sell, R.qty[c], R.inTotal[c], R.expected[c], R.realCheck[c] ? R.realCheck[c].total : '', R.diffCheck[c] === null ? '' : R.diffCheck[c], R.realSystem[c] ? R.realSystem[c].total : '', R.diffSystem[c] === null ? '' : R.diffSystem[c], R.burdenTot[c], R.diffAfter[c] === null ? '' : R.diffAfter[c]]));
+    ['A. 재고현황 (실재고 기준: ' + (x.realSource === 'system' ? '시스템 재고' : '실재고 조사') + ')'],
+    ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고(정상+불량)', '정상', '불량', '차', '학원부담', '상계 후 차']];
+  C.forEach(c => a1.push([L[c], R.sale[c].sell, R.qty[c], R.inTotal[c], R.expected[c], R.real[c] ? R.real[c].total : '', R.real[c] ? R.real[c].normal : '', R.real[c] ? R.real[c].def : '', R.diff[c] === null ? '' : R.diff[c], R.burdenTot[c], R.diffAfter[c] === null ? '' : R.diffAfter[c]]));
   a1.push([], ['B. 세부내역'], ['일자', '구분', '입고/출고처'].concat(C.map(c => L[c])));
   a1.push(['', '이월 재고', ''].concat(C.map(c => Number((x.carry || {})[c]) || 0)));
   (x.lines || []).forEach(l => a1.push([l.date, l.manual ? (l.kind === 'in' ? '수기 입고' : '수기 출고') : KIND_LABEL[l.kind], l.manual ? (l.name || '') : (l.partner || '(미지정)')].concat(C.map(c => l.sign * (l.eff[c] || 0)))));
