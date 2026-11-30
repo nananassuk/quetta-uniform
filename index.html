@@ -3330,18 +3330,22 @@ function renderStock() {
 
   } else if (stockTabSel === 'history') {
     // 실재고 체크 이력 (일시별)
-    const sessions = [...new Map(
-      G.stockChecks.map(c => [`${c.checkDate||c.weekId||''}${c.checkHour!==undefined?c.checkHour:''}`, c])
-    ).values()].sort((a,b)=>{
-      const ka = (a.checkDate||a.weekId||'')+(a.checkHour||0);
-      const kb = (b.checkDate||b.weekId||'')+(b.checkHour||0);
-      return kb.localeCompare(ka);
+    // 조사 일시 목록: 최근 조사가 맨 위 (조사 일자 → 시간 순), 날짜 없는 옛 기록(주차)은 맨 아래
+    const sessMap = {};
+    G.stockChecks.forEach(c => {
+      const k = c.checkDate ? `${c.checkDate}_${c.checkHour!==undefined?c.checkHour:''}` : (c.weekId||'');
+      if (!k) return;
+      const ts = (c.createdAt && c.createdAt.toDate) ? c.createdAt.toDate().getTime() : 0;
+      if (!sessMap[k]) sessMap[k] = { key: k, date: c.checkDate || '', hour: (c.checkHour === undefined || c.checkHour === null) ? -1 : c.checkHour, week: c.weekId || '', ts: 0 };
+      if (ts > sessMap[k].ts) sessMap[k].ts = ts;
     });
-
-    const sessionKeys = [...new Set(G.stockChecks.map(c => {
-      if (c.checkDate) return `${c.checkDate}_${c.checkHour!==undefined?c.checkHour:''}`;
-      return c.weekId || '';
-    }).filter(Boolean))];
+    const sessionKeys = Object.values(sessMap).sort((a, b) => {
+      if (!!a.date !== !!b.date) return a.date ? -1 : 1;                 // 날짜 있는 기록이 먼저
+      if (a.date !== b.date) return b.date.localeCompare(a.date);        // 조사 일자 최신순
+      if (a.hour !== b.hour) return b.hour - a.hour;                     // 같은 날이면 늦은 시간이 위
+      if (!a.date && a.week !== b.week) return b.week.localeCompare(a.week);
+      return b.ts - a.ts;                                                // 같으면 나중에 저장한 것이 위
+    }).map(s => s.key);
 
     const selSess = document.getElementById('histSessSel')?.value || sessionKeys[0] || '';
     const sessChecks = G.stockChecks.filter(c => {
