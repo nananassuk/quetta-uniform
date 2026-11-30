@@ -598,6 +598,16 @@ function settleLiveCtx(p) {
     });
     return { ...l, eff };
   });
+  // 정산용 수기 줄 (재고에는 영향 없음)
+  const manual = (p.manual || []).map(m => {
+    const eff = {};
+    SETTLE_CATS.forEach(cc => { eff[cc] = Number(m[cc]) || 0; });
+    const out = m.kind === 'out';
+    return { key: 'm:' + m.id, id: m.id, manual: true, date: m.date || '', partner: '', name: m.name || '', kind: out ? 'out' : 'in', sign: out ? -1 : 1, qty: { ...eff }, eff };
+  });
+  const kindOrder = { in: 0, out: 1, out_def: 2 };
+  lines.push(...manual);
+  lines.sort((a, b) => (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99') || (a.manual ? 1 : 0) - (b.manual ? 1 : 0) || kindOrder[a.kind] - kindOrder[b.kind]);
   const checkKey = p.checkKey || latestCheckKey(p.end || '');
   return {
     prices: sc.prices, cardRate: sc.cardRate, vaFee: sc.vaFee, burdenPct: sc.burden,
@@ -822,6 +832,16 @@ function settleLinesHtml(p, x, R, dis) {
     SETTLE_CATS.map(c => '<td><input type="number" data-cat="' + c + '" value="' + (Number((x.carry || {})[c]) || 0) + '" onchange="sCarry(this)" ' + dis + ' style="' + S_INP + '"></td>').join('') + '<td></td></tr>';
   let body = '';
   (x.lines || []).forEach(l => {
+    if (l.manual) {
+      const fld = 'padding:3px 6px;border:1.5px solid var(--bdr);border-radius:6px;font-family:var(--font);font-size:12px;outline:none';
+      const qcells = SETTLE_CATS.map(cc => '<td><input type="number" data-id="' + escA(l.id) + '" data-f="' + cc + '" value="' + (l.eff[cc] || 0) + '" onchange="sManualEdit(this)" ' + dis + ' style="' + S_INP + '"></td>').join('');
+      body += '<tr style="background:#faf5ff"><td><input type="date" data-id="' + escA(l.id) + '" data-f="date" value="' + escA(l.date) + '" onchange="sManualEdit(this)" ' + dis + ' style="' + fld + '"></td>' +
+        '<td style="text-align:left;white-space:nowrap"><span class="badge bpurple">수기</span> ' +
+        '<select data-id="' + escA(l.id) + '" data-f="kind" onchange="sManualEdit(this)" ' + dis + ' style="' + fld + '"><option value="in" ' + (l.kind === 'in' ? 'selected' : '') + '>입고</option><option value="out" ' + (l.kind === 'out' ? 'selected' : '') + '>출고</option></select> ' +
+        '<input type="text" data-id="' + escA(l.id) + '" data-f="name" value="' + escA(l.name) + '" placeholder="예: 의대관 출고 (26년 학생 출고분)" onchange="sManualEdit(this)" ' + dis + ' style="' + fld + ';width:220px"></td>' +
+        qcells + '<td>' + (p.closed ? '' : '<button class="btn be btn-xs" data-id="' + escA(l.id) + '" onclick="sManualDel(this)">삭제</button>') + '</td></tr>';
+      return;
+    }
     const kindBadge = l.kind === 'in' ? '<span class="badge bok">입고</span>' : (l.kind === 'out' ? '<span class="badge berr">거래처 출고</span>' : '<span class="badge bwarn">불량 반납</span>');
     const adj = (p.adj && p.adj[l.key]) || {};
     let pOpts = '<option value="">(미지정)</option>' + partners.map(n => '<option value="' + escA(n) + '" ' + (n === l.partner ? 'selected' : '') + '>' + escA(n) + '</option>').join('');
@@ -841,9 +861,10 @@ function settleLinesHtml(p, x, R, dis) {
   if (!body) body = '<tr><td colspan="7" style="color:var(--muted);padding:16px">이 정산 기간에 입고·출고 이력이 없어요.</td></tr>';
   const totalRow = '<tr style="background:#f1f5f9;font-weight:700"><td class="tleft" colspan="2">총 수량 (이월 + 입고 − 출고)</td>' + SETTLE_CATS.map(c => sTd(R.inTotal[c])).join('') + '<td></td></tr>';
   return '<div class="card" style="margin-bottom:14px"><div class="ct">B. 입고·출고 세부내역</div>' +
-    '<div class="ibox">재고관리의 <strong>입고 입력 · 거래처 출고</strong> 이력이 자동으로 나와요. 숫자를 고치면 <strong>이 정산 페이지에서만</strong> 반영돼요 (재고·대시보드에는 영향 없음). 수정된 칸은 주황색으로 표시되고, 마우스를 올리면 시스템 값을 볼 수 있어요.</div>' +
+    '<div class="ibox">재고관리의 <strong>입고 입력 · 거래처 출고</strong> 이력이 자동으로 나와요. 숫자를 고치면 <strong>이 정산 페이지에서만</strong> 반영돼요 (재고·대시보드에는 영향 없음). 수정된 칸은 주황색으로 표시되고, 마우스를 올리면 시스템 값을 볼 수 있어요. 보라색 <strong>수기</strong> 줄은 정산용으로 직접 추가한 줄이에요.</div>' +
     '<div class="tw"><table class="tb"><thead><tr><th>일자</th><th>구분 · 입고/출고처</th>' + SETTLE_CATS.map(c => '<th>' + SETTLE_LABEL[c] + '</th>').join('') + '<th></th></tr></thead><tbody>' +
-    carryRow + body + totalRow + '</tbody></table></div></div>';
+    carryRow + body + totalRow + '</tbody></table></div>' +
+    (p.closed ? '' : '<div style="margin-top:10px"><button class="btn bo btn-sm" onclick="sManualAdd()">+ 정산용 줄 추가</button> <span style="font-size:11px;color:var(--muted)">재고·대시보드에는 영향 없이 정산에만 반영돼요 (예: 이미 학생 출고로 처리된 의대관 출고분)</span></div>') + '</div>';
 }
 
 function settleBurdenHtml(p, x, R, dis) {
@@ -880,7 +901,7 @@ async function sCreateFirst() {
   if ((G.settlements || []).find(p => p.id === label)) { showToast('이미 있는 연도입니다.', 'w'); return; }
   const rent = (G.settleCfg || DEFAULT_SETTLE).rent;
   const doc = { start, end: null, closed: false, closedAt: null, carry: { 동복: 0, 후드: 0, 하복상의: 0, 하복하의: 0 },
-    carryMoney: 0, rent: Array(12).fill(rent), burden: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
+    carryMoney: 0, rent: Array(12).fill(rent), burden: [], manual: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
   try {
     await db.collection('settlements').doc(label).set(doc);
     G.settlements = (G.settlements || []).concat([{ id: label, ...doc }]);
@@ -954,6 +975,24 @@ async function sBurdenEdit(el) {
   p.burden[i][f] = (f === 'name') ? el.value : sNum(el.value);
   await sCommit(p);
 }
+async function sManualAdd() {
+  const p = sCur(); if (!p || p.closed) return;
+  if (!p.manual) p.manual = [];
+  p.manual.push({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), date: p.end || localToday(), name: '', kind: 'out', 동복: 0, 후드: 0, 하복상의: 0, 하복하의: 0 });
+  await sCommit(p);
+}
+async function sManualEdit(el) {
+  const p = sCur(); if (!p || p.closed) return;
+  const m = (p.manual || []).find(q => q.id === el.dataset.id); if (!m) return;
+  const f = el.dataset.f;
+  if (f === 'date' || f === 'name' || f === 'kind') m[f] = el.value; else m[f] = sNum(el.value);
+  await sCommit(p);
+}
+async function sManualDel(el) {
+  const p = sCur(); if (!p || p.closed) return;
+  p.manual = (p.manual || []).filter(q => q.id !== el.dataset.id);
+  await sCommit(p);
+}
 async function sBurdenAdd() { const p = sCur(); if (!p || p.closed) return; if (!p.burden) p.burden = []; p.burden.push({ name: '', 동복: 0, 후드: 0, 하복상의: 0, 하복하의: 0 }); await sCommit(p); }
 async function sBurdenDel(el) { const p = sCur(); if (!p || p.closed) return; p.burden.splice(+el.dataset.i, 1); await sCommit(p); }
 
@@ -979,7 +1018,7 @@ async function sClose() {
   const frozen = { prices: x.prices, cardRate: x.cardRate, vaFee: x.vaFee, burdenPct: x.burdenPct, lines: x.lines, real: x.real, checkKey: x.checkKey };
   const closedDoc = { ...p, end, closed: true, closedAt: new Date().toISOString(), checkKey: x.checkKey, frozen };
   const nextDoc = { start: addDays(end, 1), end: null, closed: false, closedAt: null, carry, carryMoney: R.final,
-    rent: Array(12).fill((G.settleCfg || DEFAULT_SETTLE).rent), burden: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
+    rent: Array(12).fill((G.settleCfg || DEFAULT_SETTLE).rent), burden: [], manual: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
   try {
     const batch = db.batch();
     const d1 = { ...closedDoc }; delete d1.id;
@@ -996,7 +1035,7 @@ async function sReopen() {
   const p = sCur(); if (!p || !p.closed) return;
   const next = (G.settlements || []).find(q => q.start === addDays(p.end, 1));
   if (next) {
-    const untouched = !next.closed && !next.ledger && (!next.adj || Object.keys(next.adj).length === 0) && (!next.burden || next.burden.length === 0);
+    const untouched = !next.closed && !next.ledger && (!next.adj || Object.keys(next.adj).length === 0) && (!next.burden || next.burden.length === 0) && (!next.manual || next.manual.length === 0);
     if (!untouched) { showToast('다음 연도에 이미 작업한 내용이 있어 재오픈할 수 없어요.', 'w'); return; }
   }
   if (!confirm(p.id + '년 정산을 재오픈합니다.\n' + (next ? next.id + '년(아직 비어 있음)은 삭제되고, ' : '') + '정산 기준일·고정된 수치가 해제돼요.\n진행하시겠습니까?')) return;
@@ -1023,7 +1062,7 @@ function sExport() {
   C.forEach(c => a1.push([L[c], R.sale[c].sell, R.qty[c], R.inTotal[c], R.expected[c], R.real[c] ? R.real[c].total : '', R.diff[c] === null ? '' : R.diff[c], R.burdenTot[c], R.diffAfter[c] === null ? '' : R.diffAfter[c]]));
   a1.push([], ['B. 세부내역'], ['일자', '구분', '입고/출고처'].concat(C.map(c => L[c])));
   a1.push(['', '이월 재고', ''].concat(C.map(c => Number((x.carry || {})[c]) || 0)));
-  (x.lines || []).forEach(l => a1.push([l.date, KIND_LABEL[l.kind], l.partner || '(미지정)'].concat(C.map(c => l.sign * (l.eff[c] || 0)))));
+  (x.lines || []).forEach(l => a1.push([l.date, l.manual ? (l.kind === 'in' ? '수기 입고' : '수기 출고') : KIND_LABEL[l.kind], l.manual ? (l.name || '') : (l.partner || '(미지정)')].concat(C.map(c => l.sign * (l.eff[c] || 0)))));
   a1.push(['총 수량', '', ''].concat(C.map(c => R.inTotal[c])));
   a1.push([], ['학원 부담']);
   (x.burden || []).forEach(b => a1.push([b.name || '', '', ''].concat(C.map(c => Number(b[c]) || 0))));
