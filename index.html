@@ -8,6 +8,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" onerror="var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';document.head.appendChild(s);"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -1073,8 +1074,207 @@ async function sReopen() {
 }
 
 /* ── 정산 엑셀 다운로드 ── */
-function sExport() {
+/* ── 정산 엑셀 (서식 적용: 병합 · 테두리 · 합계 줄 색 · 천 단위 쉼표) ── */
+const XL_FONT = '맑은 고딕';
+const XL_BLUE = 'FFB8CCE4';
+const XL_NUM  = '#,##0;[Red]-#,##0;"-"';
+const XL_NUM1 = '#,##0.0;[Red]-#,##0.0;"-"';
+function xlPut(ws, r, c, v, o) {
+  o = o || {};
+  const cell = ws.getCell(r, c);
+  cell.value = v;
+  cell.font = { name: XL_FONT, size: o.size || 10, bold: !!o.bold, color: o.color ? { argb: o.color } : undefined };
+  cell.alignment = { horizontal: o.h || (typeof v === 'number' ? 'right' : 'center'), vertical: 'middle', wrapText: !!o.wrap, indent: o.indent || 0 };
+  if (o.fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: o.fill } };
+  if (typeof v === 'number') cell.numFmt = Number.isInteger(v) ? XL_NUM : XL_NUM1;
+  return cell;
+}
+function xlBox(ws, r1, c1, r2, c2, kind, fill) {
+  const th = { style: 'thin', color: { argb: 'FF000000' } }, dt = { style: 'dotted', color: { argb: 'FF808080' } };
+  for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
+    const cell = ws.getCell(r, c);
+    cell.border = kind === 'data' ? { left: th, right: th, top: dt, bottom: dt } : { left: th, right: th, top: th, bottom: th };
+    if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+  }
+}
+function xlHead(ws, r1, c1, r2, c2, text) {
+  if (r1 !== r2 || c1 !== c2) ws.mergeCells(r1, c1, r2, c2);
+  xlPut(ws, r1, c1, text, { bold: true, wrap: true });
+  xlBox(ws, r1, c1, r2, c2, 'head');
+}
+function xlSection(ws, r, text) { xlPut(ws, r, 1, text, { bold: true, size: 11, h: 'left' }); ws.getRow(r).height = 22; }
+function xlTitle(ws, text, lastCol) {
+  ws.mergeCells(1, 1, 1, lastCol);
+  xlPut(ws, 1, 1, text, { bold: true, size: 12 });
+  xlBox(ws, 1, 1, 1, lastCol, 'head');
+  ws.getRow(1).height = 30;
+}
+
+function buildSettleWorkbook(p) {
+  const x = settleCtx(p), R = computeSettle(x);
+  const C = SETTLE_CATS, L = SETTLE_LABEL;
+  const dotted = s => String(s || '').replace(/-/g, '.');
+  const endTxt = p.end || (p.ledger && p.ledger.dateMax) || localToday();
+  const period = dotted(p.start) + '~' + dotted(endTxt);
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'QUETTA'; wb.created = new Date();
+
+  /* ───── 시트 1: 판매량 (재고현황 · 세부내역 · 학원부담) ───── */
+  const w1 = wb.addWorksheet('판매량', { views: [{ showGridLines: false }] });
+  [16, 28, 13, 13, 15, 15, 13, 13, 15].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
+  xlTitle(w1, p.id + '년 QUETTA 단체복 판매량 (' + period + ')', 9);
+  xlPut(w1, 2, 8, '매출기준일', { size: 9, color: 'FF595959', h: 'right' });
+  xlPut(w1, 2, 9, dotted(endTxt), { size: 9, color: 'FF595959' });
+  xlSection(w1, 3, 'A. 재고현황');
+  ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고\n(정상+불량)', '차', '학원부담', '상계 후 차'].forEach((t, i) => xlHead(w1, 4, i + 1, 4, i + 1, t));
+  w1.getRow(4).height = 32;
+  C.forEach((c, i) => {
+    const r = 5 + i;
+    xlPut(w1, r, 1, L[c]); xlPut(w1, r, 2, R.sale[c].sell, { bold: true }); xlPut(w1, r, 3, R.qty[c]); xlPut(w1, r, 4, R.inTotal[c]);
+    xlPut(w1, r, 5, R.expected[c]);
+    if (R.real[c]) xlPut(w1, r, 6, R.real[c].total); else xlPut(w1, r, 6, '');
+    if (R.diff[c] !== null) xlPut(w1, r, 7, R.diff[c]); else xlPut(w1, r, 7, '');
+    xlPut(w1, r, 8, R.burdenTot[c]);
+    if (R.diffAfter[c] !== null) xlPut(w1, r, 9, R.diffAfter[c], { bold: true }); else xlPut(w1, r, 9, '');
+    xlBox(w1, r, 1, r, 9, 'data'); w1.getRow(r).height = 20;
+  });
+
+  xlSection(w1, 10, 'B. 세부내역');
+  xlHead(w1, 11, 1, 11, 1, '일자'); xlHead(w1, 11, 2, 11, 2, '구분 · 입고/출고처');
+  C.forEach((c, i) => xlHead(w1, 11, 3 + i, 11, 3 + i, L[c]));
+  xlHead(w1, 11, 7, 11, 9, '비고');
+  w1.getRow(11).height = 22;
+  let r = 12;
+  const lineRow = (date, label, vals, note) => {
+    xlPut(w1, r, 1, date || '');
+    xlPut(w1, r, 2, label, { h: 'left', indent: 1 });
+    vals.forEach((v, i) => xlPut(w1, r, 3 + i, v));
+    w1.mergeCells(r, 7, r, 9);
+    xlPut(w1, r, 7, note || '', { h: 'left', size: 9, color: 'FF595959' });
+    xlBox(w1, r, 1, r, 9, 'data'); w1.getRow(r).height = 20; r++;
+  };
+  lineRow('', '이월 재고', C.map(c => Number((x.carry || {})[c]) || 0), '이전 정산 완료 시 자동 입력');
+  (x.lines || []).forEach(l => {
+    const label = l.manual ? ((l.kind === 'in' ? '수기 입고' : '수기 출고') + ' · ' + (l.name || ''))
+      : (KIND_LABEL[l.kind] + ' · ' + (l.partner || '(미지정)'));
+    lineRow(l.date, label, C.map(c => l.sign * (l.eff[c] || 0)), l.manual ? '정산용 수기 입력' : (l.note || ''));
+  });
+  w1.mergeCells(r, 1, r, 2);
+  xlPut(w1, r, 1, '총 수량 (이월 + 입고 − 출고)', { bold: true });
+  C.forEach((c, i) => xlPut(w1, r, 3 + i, R.inTotal[c], { bold: true }));
+  w1.mergeCells(r, 7, r, 9);
+  xlBox(w1, r, 1, r, 9, 'head', XL_BLUE); w1.getRow(r).height = 22; r += 2;
+
+  xlSection(w1, r, '학원 부담 (장학 · 로스분 등)'); r++;
+  xlHead(w1, r, 1, r, 2, '내용');
+  C.forEach((c, i) => xlHead(w1, r, 3 + i, r, 3 + i, L[c]));
+  r++;
+  const burden = x.burden || [];
+  if (!burden.length) {
+    w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, '입력된 학원 부담 없음', { color: 'FF808080' });
+    for (let i = 0; i < 4; i++) xlPut(w1, r, 3 + i, 0);
+    xlBox(w1, r, 1, r, 6, 'data'); r++;
+  }
+  burden.forEach(b => {
+    w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, b.name || '', { h: 'left', indent: 1 });
+    C.forEach((c, i) => xlPut(w1, r, 3 + i, Number(b[c]) || 0));
+    xlBox(w1, r, 1, r, 6, 'data'); w1.getRow(r).height = 20; r++;
+  });
+  w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, '학원 부담 계', { bold: true });
+  C.forEach((c, i) => xlPut(w1, r, 3 + i, R.burdenTot[c], { bold: true }));
+  xlBox(w1, r, 1, r, 6, 'head', XL_BLUE); w1.getRow(r).height = 22;
+  w1.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
+
+  /* ───── 시트 2: 정산 (① 판매내역 · ② 매출내역 · ③ 정산내역) ───── */
+  const ws = wb.addWorksheet('정산', { views: [{ showGridLines: false }] });
+  [25, 10, 10, 9, 15, 10, 9, 14, 15].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  xlTitle(ws, p.id + '년 QUETTA 단체복 판매 및 정산내역(' + period + ') / VAT포함', 9);
+
+  xlSection(ws, 3, '① 판매내역');
+  xlHead(ws, 4, 1, 5, 1, '구분'); xlHead(ws, 4, 2, 5, 2, '판매단가'); xlHead(ws, 4, 3, 4, 5, '업체분'); xlHead(ws, 4, 6, 4, 8, '학원분'); xlHead(ws, 4, 9, 5, 9, '합계');
+  ['단가', '판매량', '계', '단가', '판매량', '계'].forEach((t, i) => xlHead(ws, 5, 3 + i, 5, 3 + i, t));
+  ws.getRow(4).height = 22; ws.getRow(5).height = 22;
+  const S = R.sale;
+  const saleRow = (rr, cat) => {
+    const s = S[cat];
+    xlPut(ws, rr, 1, L[cat]); xlPut(ws, rr, 2, s.sell, { bold: true }); xlPut(ws, rr, 3, s.cost, { bold: true }); xlPut(ws, rr, 4, s.qty); xlPut(ws, rr, 5, s.vendorAmt);
+    xlPut(ws, rr, 6, s.acadUnit, { bold: true }); xlPut(ws, rr, 7, s.qty); xlPut(ws, rr, 8, s.acadAmt); xlPut(ws, rr, 9, s.total);
+    xlBox(ws, rr, 1, rr, 9, 'data'); ws.getRow(rr).height = 21;
+  };
+  const subRow = (rr, label, g) => {
+    ws.mergeCells(rr, 1, rr, 4); ws.mergeCells(rr, 6, rr, 7);
+    xlPut(ws, rr, 1, label, { bold: true });
+    xlPut(ws, rr, 5, g.vendorAmt, { bold: true }); xlPut(ws, rr, 8, g.acadAmt, { bold: true }); xlPut(ws, rr, 9, g.total, { bold: true });
+    xlBox(ws, rr, 1, rr, 9, 'head', XL_BLUE); ws.getRow(rr).height = 24;
+  };
+  saleRow(6, '동복'); saleRow(7, '후드'); subRow(8, '동복 계', R.grp.dong);
+  saleRow(9, '하복상의'); saleRow(10, '하복하의'); subRow(11, '하복 계', R.grp.ha);
+
+  // 구분 | 동복(B:D) | 하복(E:G) | 계(H:I) 형태의 표
+  const matrixHead = rr => {
+    xlHead(ws, rr, 1, rr, 1, '구분'); xlHead(ws, rr, 2, rr, 4, '동복'); xlHead(ws, rr, 5, rr, 7, '하복'); xlHead(ws, rr, 8, rr, 9, '계');
+    ws.getRow(rr).height = 22;
+  };
+  const matrixRow = (rr, label, o, st) => {
+    st = st || {};
+    const fill = st.blue ? XL_BLUE : undefined;
+    xlPut(ws, rr, 1, label, { bold: !!st.bold, fill });
+    ws.mergeCells(rr, 2, rr, 4); ws.mergeCells(rr, 5, rr, 7); ws.mergeCells(rr, 8, rr, 9);
+    if (o) {
+      if (o.dong !== undefined && o.dong !== null) xlPut(ws, rr, 2, o.dong, { bold: !!st.bold, indent: 1, fill });
+      if (o.ha !== undefined && o.ha !== null) xlPut(ws, rr, 5, o.ha, { bold: !!st.bold, indent: 1, fill });
+      if (o.sum !== undefined && o.sum !== null) xlPut(ws, rr, 8, o.sum, { bold: !!st.bold, indent: 1, fill });
+    }
+    xlBox(ws, rr, 1, rr, 9, st.blue ? 'head' : 'data', fill);
+    ws.getRow(rr).height = st.blue ? 24 : 21;
+  };
+
+  xlSection(ws, 13, '② 매출내역');
+  matrixHead(14);
+  matrixRow(15, '현금매출', R.pay['현금']); matrixRow(16, '카드매출', R.pay['카드']); matrixRow(17, '가상계좌매출', R.pay['가상계좌']);
+  matrixRow(18, '총계', R.payTotal, { bold: true, blue: true });
+
+  xlSection(ws, 20, '③ 정산내역');
+  matrixHead(21);
+  matrixRow(22, '매출액[A]', R.A); matrixRow(23, '카드수수료[B]', R.cardFee); matrixRow(24, '가상계좌 수수료[C]', R.va);
+  matrixRow(25, '학원 수익분[A]-[B]-[C]', R.profit, { bold: true, blue: true });
+  const rent = x.rent || [];
+  for (let i = 0; i < 12; i++) { const v = Number(rent[i]) || 0; matrixRow(26 + i, (i + 1) + '월임대료', { dong: v, ha: null, sum: v }); }
+  matrixRow(38, '합계(VAT포함)', { dong: R.rentTotal, ha: 0, sum: R.rentTotal }, { bold: true, blue: true });
+  const wideRow = (rr, label, val) => {
+    xlPut(ws, rr, 1, label, { bold: true, fill: XL_BLUE });
+    ws.mergeCells(rr, 2, rr, 7); ws.mergeCells(rr, 8, rr, 9);
+    xlPut(ws, rr, 8, val, { bold: true, indent: 1, fill: XL_BLUE });
+    xlBox(ws, rr, 1, rr, 9, 'head', XL_BLUE); ws.getRow(rr).height = 24;
+  };
+  wideRow(39, '미정산분', R.unsettled);
+  wideRow(40, '전년도 이월금액', Number(x.carryMoney) || 0);
+  wideRow(41, '최종정산금액', R.final);
+  ws.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
+  return wb;
+}
+
+async function sExport() {
   const p = sCur(); if (!p) return;
+  if (typeof ExcelJS === 'undefined') {
+    showToast('서식 라이브러리를 불러오지 못해 기본 형식으로 내려받아요.', 'w');
+    sExportPlain(p); return;
+  }
+  try {
+    const wb = buildSettleWorkbook(p);
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'QUETTA_' + p.id + '년_단체복_정산_' + localToday().replace(/-/g, '') + '.xlsx';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    showToast('정산 엑셀 다운로드 완료', 's');
+  } catch (e) { showToast('엑셀 생성 오류: ' + e.message, 'e'); }
+}
+
+/* ── 서식 라이브러리를 못 불러왔을 때 쓰는 기본 형식 ── */
+function sExportPlain(p) {
   const x = settleCtx(p), R = computeSettle(x);
   const C = SETTLE_CATS, L = SETTLE_LABEL;
   const a1 = [[p.id + '년 QUETTA 단체복 판매량 (' + p.start + ' ~ ' + (p.end || '진행 중') + ')'], [],
