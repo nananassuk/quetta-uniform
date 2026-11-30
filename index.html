@@ -759,6 +759,16 @@ function settleHeadHtml(p) {
     '</div></div></div>';
 }
 
+function settlePrevNote(p, dotted) {
+  // 직전 정산 연도(정산 완료된 해)가 어느 날짜의 결제건까지 포함했는지 안내
+  const prev = (G.settlements || []).find(q => q.closed && q.end && addDays(q.end, 1) === p.start);
+  if (!prev) return '';
+  const f = d => dotted ? String(d).replace(/-/g, '.') : String(d);
+  const last = prev.ledger && prev.ledger.dateMax;
+  return last
+    ? prev.id + '년 정산은 ' + f(last) + ' 결제건까지 포함되었습니다 (정산 기준일 ' + f(prev.end) + ')'
+    : prev.id + '년 정산은 정산 기준일 ' + f(prev.end) + '까지 완료되었습니다';
+}
 function settleUploadHtml(p, R, dis) {
   const L = p.ledger;
   let info = '<div style="font-size:12px;color:var(--muted);margin-top:8px">아직 업로드된 통합매출장이 없어요.</div>';
@@ -780,7 +790,9 @@ function settleUploadHtml(p, R, dis) {
       '<br>결제 ' + fmtN(L.rows) + '건 · 결제일 ' + escA(L.dateMin) + ' ~ ' + escA(L.dateMax) + ' · 가상계좌 ' + fmtN(L.vaCount) + '건</div>' +
       '<div style="margin-top:6px"><span style="font-size:11px;color:var(--muted)">판매량</span> ' + chips + '</div>' + warn;
   }
-  return '<div class="card" style="margin-bottom:14px"><div class="ct">📂 통합매출장 업로드</div>' +
+  const prevNote = settlePrevNote(p, false);
+  const prevBar = prevNote ? '<div style="background:#eef3fd;border:1px solid #d0dff8;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12px;line-height:1.6">ℹ️ <strong>' + escA(prevNote) + '</strong></div>' : '';
+  return '<div class="card" style="margin-bottom:14px"><div class="ct">📂 통합매출장 업로드</div>' + prevBar +
     '<div class="ibox">통합매출장 엑셀을 올리면 <strong>금액 합계 ÷ 판매단가</strong>로 종류별 판매량을, 결제수단별 매출과 가상계좌 건수를 자동 집계해요. 누적 파일이므로 다시 올리면 <strong>덮어쓰기</strong>되고, 학생별 상세는 저장하지 않고 집계만 보관해요.</div>' +
     '<input type="file" id="ledgerFile" accept=".xlsx,.xls" style="display:none" onchange="sLedgerUpload(this)">' +
     '<button class="btn bp" onclick="document.getElementById(\'ledgerFile\').click()" ' + dis + '>📂 통합매출장 파일 선택</button>' + info + '</div>';
@@ -1171,6 +1183,8 @@ function buildSettleWorkbook(p) {
   const w1 = wb.addWorksheet('판매량', { views: [{ showGridLines: false }] });
   [16, 28, 13, 13, 15, 17, 10, 13, 15].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
   xlTitle(w1, p.id + '년 QUETTA 단체복 판매량 (' + period + ')', NC);
+  const prevNoteX = settlePrevNote(p, true);
+  if (prevNoteX) { w1.mergeCells(2, 1, 2, NC - 2); xlPut(w1, 2, 1, '※ ' + prevNoteX, { size: 9, color: 'FF595959', h: 'left' }); }
   xlPut(w1, 2, NC - 1, '매출기준일', { size: 9, color: 'FF595959', h: 'right' });
   xlPut(w1, 2, NC, dotted(endTxt), { size: 9, color: 'FF595959' });
   xlSection(w1, 3, 'A. 재고현황 (실재고 기준: ' + srcName + ')');
@@ -1250,6 +1264,7 @@ function buildSettleWorkbook(p) {
   [25, 10, 10, 9, 15, 10, 9, 14, 15].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   xlTitle(ws, p.id + '년 QUETTA 단체복 판매 및 정산내역(' + period + ') / VAT포함', 9);
 
+  if (prevNoteX) { ws.mergeCells(2, 1, 2, 9); xlPut(ws, 2, 1, '※ ' + prevNoteX, { size: 9, color: 'FF595959', h: 'left' }); }
   xlSection(ws, 3, '① 판매내역');
   xlHead(ws, 4, 1, 5, 1, '구분'); xlHead(ws, 4, 2, 5, 2, '판매단가'); xlHead(ws, 4, 3, 4, 5, '업체분'); xlHead(ws, 4, 6, 4, 8, '학원분'); xlHead(ws, 4, 9, 5, 9, '합계');
   ['단가', '판매량', '계', '단가', '판매량', '계'].forEach((t, i) => xlHead(ws, 5, 3 + i, 5, 3 + i, t));
