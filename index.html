@@ -493,6 +493,7 @@ function parseLedgerRows(aoa, sell) {
   SETTLE_CATS.forEach(c => { amt[c] = 0; ['현금', '카드', '가상계좌'].forEach(t => { pay[t][c] = 0; }); });
   let rows = 0, vaCount = 0, dateMin = '', dateMax = '', noPay = 0;
   const nonMult = [];
+  const grp = {};   // 같은 사람·같은 날 결제를 묶어서 합계로 검사 (분할결제 대응)
   for (let i = hi + 1; i < aoa.length; i++) {
     const r = aoa[i] || [];
     const ds = ledgerDate(r[iD]);
@@ -509,12 +510,20 @@ function parseLedgerRows(aoa, sell) {
       if (!v) return;
       amt[c] += v;
       if (type) pay[type][c] += v;
-      const pr = sell ? sell[c] : 0;
-      if (pr && v % pr !== 0 && nonMult.length < 30) {
-        nonMult.push({ date: ds, name: iName >= 0 ? String(r[iName] === undefined ? '' : r[iName]) : '', exam: iExam >= 0 ? String(r[iExam] === undefined ? '' : r[iExam]) : '', cat: c, amount: v });
-      }
+      const nm = iName >= 0 ? String(r[iName] === undefined ? '' : r[iName]).trim() : '';
+      const ex = iExam >= 0 ? String(r[iExam] === undefined ? '' : r[iExam]).trim() : '';
+      const who = ex || nm || ('행' + i);
+      const gk = ds + '|' + who + '|' + c;
+      if (!grp[gk]) grp[gk] = { date: ds, name: nm, exam: ex, cat: c, amount: 0, parts: 0 };
+      grp[gk].amount += v; grp[gk].parts++;
     });
   }
+  // 묶은 합계가 판매단가로 나눠떨어지지 않을 때만 경고
+  Object.values(grp).forEach(g => {
+    const pr = sell ? sell[g.cat] : 0;
+    if (pr && g.amount % pr !== 0 && nonMult.length < 30) nonMult.push(g);
+  });
+  nonMult.sort((a, b) => a.date.localeCompare(b.date));
   return { rows, dateMin, dateMax, amt, pay, vaCount, noPay, nonMult };
 }
 
@@ -709,8 +718,7 @@ function sSelect(id) { G._settleSel = id; sRerender(); }
 
 function settleFirstHtml() {
   const y = new Date().getFullYear();
-  return '<div class="ph"><div class="pt">💰 정산</div><div class="ps">통합매출장 기준 판매·정산 / 재고 대사 (관리자 전용)</div></div>' +
-    '<div class="card"><div class="ct">첫 정산 연도 만들기</div>' +
+  return '<div class="card"><div class="ct">첫 정산 연도 만들기</div>' +
     '<div class="ibox">정산 연도는 달력 연도가 아니라 <strong>이전 정산일 다음 날 ~ 이번 정산일</strong>까지를 한 연도로 봐요. (예: 2025.10.01 ~ 2026.11.27 → 2026년)<br>시작일 이후의 입고·출고 이력이 이 연도 정산에 들어가요.</div>' +
     '<div class="fr" style="align-items:flex-end;gap:10px;flex-wrap:wrap">' +
     '<div class="fg"><label>연도 이름</label><input type="text" id="sfLabel" value="' + y + '" style="width:100px"></div>' +
@@ -727,8 +735,7 @@ function settleHeadHtml(p) {
   const badge = p.closed
     ? '<span class="badge bok">정산 완료 ' + escA(p.end) + '</span>'
     : '<span class="badge bwarn">진행 중</span>';
-  return '<div class="ph"><div class="pt">💰 정산</div><div class="ps">통합매출장 기준 판매·정산 / 재고 대사 (관리자 전용)</div></div>' +
-    '<div class="card" style="margin-bottom:14px"><div class="ttabs">' + tabs + '</div>' +
+  return '<div class="card" style="margin-bottom:14px"><div class="ttabs">' + tabs + '</div>' +
     '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
     '<div style="font-size:13px">정산 기간 <strong>' + escA(p.start) + ' ~ ' + (p.end ? escA(p.end) : '진행 중') + '</strong> &nbsp;' + badge + '</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -748,8 +755,12 @@ function settleUploadHtml(p, R, dis) {
       SETTLE_LABEL[c] + ' <strong>' + fmtN(R.qty[c]) + '</strong></span>').join('');
     let warn = '';
     if (L.nonMult && L.nonMult.length) {
-      warn = '<div style="margin-top:8px;font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px;line-height:1.6">⚠ 판매단가로 나눠떨어지지 않는 결제 ' + L.nonMult.length + '건 (할인 등) — 수량은 금액 ÷ 판매단가로 계산돼요<br>' +
-        L.nonMult.slice(0, 6).map(n => escA(n.date) + ' ' + escA(n.name) + ' ' + SETTLE_LABEL[n.cat] + ' ' + fmtN(n.amount) + '원').join(' / ') + (L.nonMult.length > 6 ? ' …' : '') + '</div>';
+      warn = '<div style="margin-top:8px;font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px;line-height:1.6">⚠ 같은 사람·같은 날 결제를 합쳐도 판매단가로 나눠떨어지지 않는 건 ' + L.nonMult.length + '건 (할인 등) — 수량은 금액 ÷ 판매단가로 계산돼요<br>' +
+        L.nonMult.slice(0, 6).map(n => escA(n.date) + ' ' + escA(n.name || n.exam) + ' ' + SETTLE_LABEL[n.cat] + ' 합계 ' + fmtN(n.amount) + '원').join(' / ') + (L.nonMult.length > 6 ? ' …' : '') + '</div>';
+    }
+    const pu = L.priceUsed || null;
+    if (pu && SETTLE_CATS.some(c => pu[c] !== R.sale[c].sell)) {
+      warn += '<div style="margin-top:6px;font-size:11px;color:var(--muted)">※ 위 경고는 업로드 당시 판매단가 기준이에요. 판매단가를 바꿨다면 통합매출장을 다시 올리면 갱신돼요.</div>';
     }
     info = '<div style="font-size:12px;line-height:1.7;margin-top:8px">파일 <strong>' + escA(L.fileName) + '</strong>' + upTxt +
       '<br>결제 ' + fmtN(L.rows) + '건 · 결제일 ' + escA(L.dateMin) + ' ~ ' + escA(L.dateMax) + ' · 가상계좌 ' + fmtN(L.vaCount) + '건</div>' +
@@ -878,17 +889,26 @@ function settleBurdenHtml(p, x, R, dis) {
     (p.closed ? '' : '<div style="margin-top:10px"><button class="btn bo btn-sm" onclick="sBurdenAdd()">+ 학원 부담 항목 추가</button></div>') + '</div>';
 }
 
+function sView(v) { G._settleView = v; sRerender(); }
+function settlePageTop() {
+  const v = G._settleView || 'main';
+  const b = (id, label) => '<button class="ttab ' + (v === id ? 'active' : '') + '" data-v="' + id + '" onclick="sView(this.dataset.v)">' + label + '</button>';
+  return '<div class="ph"><div class="pt">💰 정산</div><div class="ps">통합매출장 기준 판매·정산 / 재고 대사 (관리자 전용)</div></div>' +
+    '<div class="card" style="margin-bottom:14px;padding-bottom:0"><div class="ttabs" style="margin-bottom:0">' + b('main', '📊 정산') + b('settings', '⚙️ 설정') + '</div></div>';
+}
+function goSettleSettings() { G._settleView = 'settings'; switchTab('settle'); }
 function renderSettle() {
   const el = document.getElementById('tab-settle');
   if (!isAdmin()) { el.innerHTML = '<div class="notice">관리자만 접근 가능합니다.</div>'; return; }
+  if ((G._settleView || 'main') === 'settings') { el.innerHTML = settlePageTop() + settleSettingsHtml(); return; }
   const ps = settlePeriods();
-  if (ps.length === 0) { el.innerHTML = settleFirstHtml(); return; }
+  if (ps.length === 0) { el.innerHTML = settlePageTop() + settleFirstHtml(); return; }
   if (!G._settleSel || !ps.find(p => p.id === G._settleSel)) G._settleSel = (curOpenPeriod() || ps[0]).id;
   const p = ps.find(q => q.id === G._settleSel);
   const x = settleCtx(p);
   const R = computeSettle(x);
   const dis = p.closed ? 'disabled' : '';
-  el.innerHTML = settleHeadHtml(p) + settleUploadHtml(p, R, dis) + settleStockHtml(p, x, R, dis) +
+  el.innerHTML = settlePageTop() + settleHeadHtml(p) + settleUploadHtml(p, R, dis) + settleStockHtml(p, x, R, dis) +
     settleSalesHtml(R) + settlePayHtml(R) + settleFinalHtml(p, x, R, dis) + settleLinesHtml(p, x, R, dis) + settleBurdenHtml(p, x, R, dis);
 }
 
@@ -922,7 +942,7 @@ async function sLedgerUpload(input) {
     const sell = {}; SETTLE_CATS.forEach(c => { sell[c] = ((G.settleCfg || DEFAULT_SETTLE).prices[c] || {}).sell; });
     const L = parseLedgerRows(aoa, sell);
     if (!L.rows) throw new Error('결제 내역을 찾지 못했어요');
-    p.ledger = { ...L, fileName: f.name, uploadedAt: new Date().toISOString() };
+    p.ledger = { ...L, fileName: f.name, uploadedAt: new Date().toISOString(), priceUsed: sell };
     await sCommit(p);
     showToast('통합매출장 반영 완료 (' + fmtN(L.rows) + '건)', 's');
   } catch (e) { showToast('업로드 오류: ' + e.message, 'e'); }
@@ -1098,42 +1118,56 @@ function sExport() {
 function settleSettingsHtml() {
   const sc = G.settleCfg || mergeSettleCfg(null);
   const partners = G.cfg.partners || DEFAULT_PARTNERS;
+  const open = curOpenPeriod();
   const MAP = { 동복: '반집업세트', 후드: '후드집업', 하복상의: '상의', 하복하의: '긴바지 + 반바지' };
   const inp = 'padding:6px 8px;border:2px solid var(--bdr);border-radius:8px;font-family:var(--font);font-size:13px;text-align:right;outline:none;';
   const rows = SETTLE_CATS.map(c => {
     const pr = sc.prices[c];
+    const f = (id, v, k) => '<td><input type="number" id="' + id + '_' + c + '" data-cat="' + c + '" data-f="' + k + '" value="' + v + '" oninput="scEdit(this)" style="' + inp + 'width:110px"></td>';
     return '<tr><td class="tleft"><strong>' + SETTLE_LABEL[c] + '</strong><div style="font-size:10px;color:var(--muted)">= ' + MAP[c] + '</div></td>' +
-      '<td><input type="number" id="sc_sell_' + c + '" value="' + pr.sell + '" oninput="updSettleProfit()" style="' + inp + 'width:110px"></td>' +
-      '<td><input type="number" id="sc_cost_' + c + '" value="' + pr.cost + '" oninput="updSettleProfit()" style="' + inp + 'width:110px"></td>' +
-      '<td id="sc_profit_' + c + '" style="font-weight:700;color:var(--ok);text-align:right">' + fmtN(pr.sell - pr.cost) + '</td></tr>';
+      f('sc_sell', pr.sell, 'sell') + f('sc_cost', pr.cost, 'cost') + f('sc_acad', pr.sell - pr.cost, 'acad') + '</tr>';
   }).join('');
   const tags = partners.map((n, i) => '<span style="display:inline-flex;align-items:center;gap:4px;background:var(--al);border:1px solid #d0dff8;border-radius:6px;padding:4px 10px;margin:2px">' +
     '<span style="font-weight:600;font-size:12px">' + escA(n) + '</span>' +
     '<button data-i="' + i + '" onclick="removePartner(this)" style="background:none;border:none;cursor:pointer;color:#94a3b8;font-size:14px;line-height:1">×</button></span>').join('');
-  return '<div class="card" style="margin:0 0 14px"><div class="ct">💰 종류별 판매가 · 업체원가</div>' +
-    '<div class="ibox">정산 페이지의 판매량(= 통합매출장 금액 ÷ 판매단가)과 금액 계산에 쓰여요. <strong>학원 수익은 판매가 − 업체원가로 자동 계산</strong>돼요.</div>' +
-    '<div class="tw"><table class="tb"><thead><tr><th>종류</th><th>판매가</th><th>업체원가</th><th>학원 수익</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>' +
+  const frozen = settlePeriods().filter(q => q.closed && q.frozen).map(q => {
+    const f = q.frozen;
+    return '<tr><td class="tleft"><strong>' + escA(q.id) + '년</strong><div style="font-size:10px;color:var(--muted)">~ ' + escA(q.end) + '</div></td>' +
+      '<td style="text-align:left;font-size:11px;line-height:1.6">' + SETTLE_CATS.map(c => SETTLE_LABEL[c] + ' ' + fmtN(f.prices[c].sell) + ' / 원가 ' + fmtN(f.prices[c].cost) + ' / 학원 ' + fmtN(f.prices[c].sell - f.prices[c].cost)).join('<br>') + '</td>' +
+      '<td style="text-align:left;font-size:11px;line-height:1.6">카드 ' + f.cardRate + '%<br>가상계좌 ' + fmtN(f.vaFee) + '원<br>학원 부담 ' + f.burdenPct + '%</td></tr>';
+  }).join('');
+  return '<div class="card" style="margin:0 0 14px"><div class="ct">💰 종류별 판매가 · 업체원가 · 학원 단가</div>' +
+    '<div class="ibox">판매가와 업체원가를 바꾸면 <strong>학원 단가</strong>가 자동으로 바뀌고, 학원 단가를 직접 고치면 <strong>업체원가</strong>가 (판매가 − 학원 단가)로 바뀌어요.<br>' +
+    '저장하면 <strong>진행 중인 정산' + (open ? '(' + escA(open.id) + '년)' : '') + '에 바로 적용</strong>돼요. <strong>정산 완료된 연도는 바뀌지 않아요</strong> (완료 당시 값으로 고정).</div>' +
+    '<div class="tw"><table class="tb"><thead><tr><th>종류</th><th>판매가</th><th>업체원가</th><th>학원 단가</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>' +
     '<div class="card" style="margin:0 0 14px"><div class="ct">🧾 수수료 · 임대료</div>' +
     '<div class="fr" style="align-items:flex-end;gap:12px;flex-wrap:wrap">' +
     '<div class="fg"><label>카드 수수료율 (%)</label><input type="number" step="0.01" id="sc_card" value="' + sc.cardRate + '" style="' + inp + 'width:110px"></div>' +
     '<div class="fg"><label>가상계좌 건당 수수료 (원)</label><input type="number" id="sc_va" value="' + sc.vaFee + '" style="' + inp + 'width:130px"></div>' +
     '<div class="fg"><label>학원 부담 비율 (%)</label><input type="number" id="sc_burden" value="' + sc.burden + '" style="' + inp + 'width:110px"></div>' +
     '<div class="fg"><label>월 임대료 기본값 (원)</label><input type="number" id="sc_rent" value="' + sc.rent + '" style="' + inp + 'width:140px"></div>' +
-    '</div><div style="font-size:11px;color:var(--muted);margin-top:8px">수수료는 (카드매출 × 수수료율 + 가상계좌 건수 × 건당 수수료) × 학원 부담 비율로 계산해요. 월 임대료는 새 정산 연도를 만들 때 기본값으로 들어가요.</div>' +
+    '</div><div style="font-size:11px;color:var(--muted);margin-top:8px">수수료는 (카드매출 × 수수료율 + 가상계좌 건수 × 건당 수수료) × 학원 부담 비율로 계산해요. 월 임대료 기본값은 <strong>새로 시작하는 정산 연도</strong>에만 들어가요.</div>' +
     '<div style="margin-top:12px"><button class="btn bp" onclick="saveSettleCfg()">💾 정산 설정 저장</button></div></div>' +
-    '<div class="card" style="margin:0"><div class="ct">🤝 거래처 (입고처 · 출고처)</div>' +
-    '<div class="ibox">입고 입력에서 <strong>입고처</strong>로, 재고관리 &gt; 거래처 출고에서 <strong>출고처</strong>로 선택돼요. (예: 업체, 의대관)</div>' +
+    '<div class="card" style="margin:0 0 14px"><div class="ct">🤝 거래처 (입고처 · 출고처)</div>' +
+    '<div class="ibox">입고 입력에서 <strong>입고처</strong>로, 재고관리 &gt; 거래처 출고에서 <strong>출고처</strong>로 선택돼요. (예: 이상단, 의대관)</div>' +
     '<div style="margin-bottom:12px">' + (tags || '<span style="color:var(--muted);font-size:12px">등록된 거래처가 없어요.</span>') + '</div>' +
     '<div class="add-row"><input type="text" id="newPartner" placeholder="거래처 이름" style="width:180px;padding:8px 12px;border:2px solid var(--bdr);border-radius:9px;font-family:var(--font);font-size:13px;outline:none">' +
-    '<button class="btn bp btn-sm" onclick="addPartner()">+ 거래처 추가</button></div></div>';
+    '<button class="btn bp btn-sm" onclick="addPartner()">+ 거래처 추가</button></div></div>' +
+    '<div class="card" style="margin:0"><div class="ct">🔒 정산 완료 연도에 고정된 값 <span style="font-size:11px;font-weight:400;color:var(--muted)">(설정을 바꿔도 변하지 않아요)</span></div>' +
+    (frozen ? '<div class="tw"><table class="tb"><thead><tr><th>연도</th><th>판매가 / 업체원가 / 학원 단가</th><th>수수료</th></tr></thead><tbody>' + frozen + '</tbody></table></div>'
+      : '<div class="notice">아직 정산 완료된 연도가 없어요. 정산 완료 시 그때의 값이 여기에 기록돼요.</div>') + '</div>';
 }
-function updSettleProfit() {
-  SETTLE_CATS.forEach(c => {
-    const s = parseFloat((document.getElementById('sc_sell_' + c) || {}).value) || 0;
-    const k = parseFloat((document.getElementById('sc_cost_' + c) || {}).value) || 0;
-    const el = document.getElementById('sc_profit_' + c);
-    if (el) el.textContent = fmtN(s - k);
-  });
+function scEdit(el) {
+  const c = el.dataset.cat, f = el.dataset.f;
+  const g = id => parseFloat((document.getElementById(id) || {}).value) || 0;
+  const sell = g('sc_sell_' + c);
+  if (f === 'acad') {
+    const costEl = document.getElementById('sc_cost_' + c);
+    if (costEl) costEl.value = sell - g('sc_acad_' + c);
+  } else {
+    const acadEl = document.getElementById('sc_acad_' + c);
+    if (acadEl) acadEl.value = sell - g('sc_cost_' + c);
+  }
 }
 async function saveSettleCfg() {
   const g = id => parseFloat((document.getElementById(id) || {}).value);
@@ -1148,8 +1182,8 @@ async function saveSettleCfg() {
   try {
     await db.collection('settle_config').doc('main').set(sc);
     G.settleCfg = mergeSettleCfg(sc);
-    showToast('정산 설정 저장됨', 's');
-    renderSettings();
+    showToast('정산 설정 저장됨 — 진행 중인 정산에 적용돼요', 's');
+    sRerender();
   } catch (e) { showToast('오류: ' + e.message, 'e'); }
 }
 async function addPartner() {
@@ -1160,7 +1194,7 @@ async function addPartner() {
   G.cfg.partners = list.concat([v]);
   await saveConfig();
   showToast(v + ' 추가됨', 's');
-  renderSettings();
+  sRerender();
 }
 async function removePartner(el) {
   const list = (G.cfg.partners || DEFAULT_PARTNERS).slice();
@@ -1170,7 +1204,7 @@ async function removePartner(el) {
   list.splice(+el.dataset.i, 1);
   G.cfg.partners = list;
   await saveConfig();
-  renderSettings();
+  sRerender();
 }
 
 /* ═══════════════════════════════════════════════
@@ -4493,7 +4527,7 @@ function renderSettings() {
         <div id="def-msg" style="font-size:12px;margin-top:8px"></div>
       </div>`;
   } else if (settingsTabSel === 'settle') {
-    bodyHtml = settleSettingsHtml();
+    bodyHtml = '<div class="ibox">💰 정산 설정(판매가 · 업체원가 · 학원 단가 · 수수료 · 거래처)은 <strong>정산 메뉴 &gt; ⚙️ 설정</strong>으로 옮겼어요.</div><button class="btn bp" onclick="goSettleSettings()">정산 설정 열기</button>';
 
   } else if (settingsTabSel === 'yeardata') {
     // 연도별 데이터: 운영 연도 설정 + 다운로드 + 백업/리셋
