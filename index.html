@@ -581,16 +581,19 @@ function realStockByCat(key) {
   SETTLE_CATS.forEach(c => { out[c].total = out[c].normal + out[c].def; });
   return out;
 }
-function systemStockByCat(date) {
-  const at = calcStockAtTime(date, 23);
+function systemStockCats(endDate) {
+  // 기준일이 없거나 오늘 이후면 '현재' 재고(= 대시보드 재고), 과거 기준일이면 그날 23시 기준
+  let st, df;
+  if (!endDate || endDate >= localToday()) { const cs = calcStock(); st = cs.stock; df = cs.defect; }
+  else { const at = calcStockAtTime(endDate, 23); st = at.stock; df = at.defect; }
   const out = {};
   SETTLE_CATS.forEach(c => { out[c] = { normal: 0, def: 0, total: 0 }; });
-  Object.keys(at.stock).forEach(item => {
+  Object.keys(st).forEach(item => {
     const cat = catOfItem(item);
     if (!cat) return;
-    Object.keys(at.stock[item]).forEach(sz => {
-      out[cat].normal += at.stock[item][sz] || 0;
-      out[cat].def += (at.defect[item] && at.defect[item][sz]) || 0;
+    Object.keys(st[item]).forEach(sz => {
+      out[cat].normal += st[item][sz] || 0;
+      out[cat].def += (df[item] && df[item][sz]) || 0;
     });
   });
   SETTLE_CATS.forEach(c => { out[c].total = out[c].normal + out[c].def; });
@@ -619,9 +622,12 @@ function settleLiveCtx(p) {
   lines.push(...manual);
   lines.sort((a, b) => (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99') || (a.manual ? 1 : 0) - (b.manual ? 1 : 0) || kindOrder[a.kind] - kindOrder[b.kind]);
   const checkKey = p.checkKey || latestCheckKey(p.end || '');
+  const realCheck = realStockByCat(checkKey);
+  const realSystem = systemStockCats(p.end || '');
+  const realSource = p.realSource === 'system' ? 'system' : 'check';
   return {
     prices: sc.prices, cardRate: sc.cardRate, vaFee: sc.vaFee, burdenPct: sc.burden,
-    lines, real: realStockByCat(checkKey), checkKey,
+    lines, real: realSource === 'system' ? realSystem : realCheck, realCheck, realSystem, realSource, checkKey,
     carry: p.carry || {}, ledger: p.ledger || null, burden: p.burden || [],
     rent: p.rent || [], carryMoney: p.carryMoney || 0
   };
@@ -639,12 +645,19 @@ function computeSettle(x) {
   C.forEach(c => { const s = P[c].sell || 0; qty[c] = s ? ((led.amt && led.amt[c]) || 0) / s : 0; });
 
   const inTotal = {}, burdenTot = {}, expected = {}, real = {}, diff = {}, diffAfter = {};
+  const realChk = {}, realSys = {}, diffChk = {}, diffSys = {};
+  const rcAll = x.realCheck !== undefined ? x.realCheck : (x.real || null);   // 예전 고정값은 real만 있음
+  const rsAll = x.realSystem || null;
   C.forEach(c => {
     let t = Number((x.carry && x.carry[c]) || 0);
     (x.lines || []).forEach(l => { t += l.sign * (l.eff[c] || 0); });
     inTotal[c] = t;
     burdenTot[c] = (x.burden || []).reduce((a, b) => a + (Number(b[c]) || 0), 0);
     expected[c] = t - qty[c];
+    realChk[c] = rcAll ? rcAll[c] : null;
+    realSys[c] = rsAll ? rsAll[c] : null;
+    diffChk[c] = realChk[c] ? realChk[c].total - expected[c] : null;
+    diffSys[c] = realSys[c] ? realSys[c].total - expected[c] : null;
     real[c] = x.real ? x.real[c] : null;
     diff[c] = real[c] ? real[c].total - expected[c] : null;
     diffAfter[c] = diff[c] === null ? null : diff[c] - burdenTot[c];
@@ -687,7 +700,7 @@ function computeSettle(x) {
   const unsettled = profit.sum - rentTotal;
   const final = unsettled + (Number(x.carryMoney) || 0);
 
-  return { qty, inTotal, burdenTot, expected, real, diff, diffAfter, sale, grp, pay, payTotal, A, cardFee, va, profit, rentTotal, unsettled, final };
+  return { qty, inTotal, burdenTot, expected, real, diff, diffAfter, realCheck: realChk, realSystem: realSys, diffCheck: diffChk, diffSystem: diffSys, realSource: x.realSource || 'check', sale, grp, pay, payTotal, A, cardFee, va, profit, rentTotal, unsettled, final };
 }
 /* ═══════════════════════════════════════════════
    정산 화면
@@ -774,23 +787,32 @@ function settleUploadHtml(p, R, dis) {
 }
 
 function settleStockHtml(p, x, R, dis) {
+  const src = x.realSource === 'system' ? 'system' : 'check';
   const sessions = listCheckSessions();
   const opts = '<option value="">— 실재고 조사 선택 —</option>' + sessions.map(s =>
     '<option value="' + escA(s.key) + '" ' + (s.key === x.checkKey ? 'selected' : '') + '>' + escA(s.label) + '</option>').join('');
-  const rows = SETTLE_CATS.map(c => {
-    const r = R.real[c];
-    const realCell = r
-      ? '<td style="' + TDR + '"><strong>' + fmtN(r.total) + '</strong><div style="font-size:10px;color:var(--muted)">정상 ' + fmtN(r.normal) + ' + 불량 ' + fmtN(r.def) + '</div></td>'
-      : '<td style="' + TDR + '">—</td>';
-    return '<tr><td class="tleft"><strong>' + SETTLE_LABEL[c] + '</strong></td>' +
-      sTd(R.sale[c].sell) + sTd(R.qty[c]) + sTd(R.inTotal[c]) + sTd(R.expected[c]) + realCell +
-      '<td style="' + TDR + '">' + sSigned(R.diff[c]) + '</td>' + sTd(R.burdenTot[c]) +
-      '<td style="' + TDR + '">' + sSigned(R.diffAfter[c]) + '</td></tr>';
-  }).join('');
+  const ON = 'background:#eef3fd;';
+  const sub = r => '<div style="font-size:10px;color:var(--muted)">정상 ' + fmtN(r.normal) + ' + 불량 ' + fmtN(r.def) + '</div>';
+  const realCell = (r, on) => r ? '<td style="' + TDR + (on ? ON : '') + '"><strong>' + fmtN(r.total) + '</strong>' + sub(r) + '</td>' : '<td style="' + TDR + (on ? ON : '') + '">—</td>';
+  const diffCell = (d, on) => '<td style="' + TDR + (on ? ON : '') + '">' + sSigned(d) + '</td>';
+  const rows = SETTLE_CATS.map(c => '<tr><td class="tleft"><strong>' + SETTLE_LABEL[c] + '</strong></td>' +
+    sTd(R.sale[c].sell) + sTd(R.qty[c]) + sTd(R.inTotal[c]) + sTd(R.expected[c]) +
+    realCell(R.realCheck[c], src === 'check') + diffCell(R.diffCheck[c], src === 'check') +
+    realCell(R.realSystem[c], src === 'system') + diffCell(R.diffSystem[c], src === 'system') +
+    sTd(R.burdenTot[c]) + '<td style="' + TDR + '"><strong>' + sSigned(R.diffAfter[c]) + '</strong></td></tr>').join('');
+  const th = (label, on) => '<th' + (on ? ' style="background:#dbeafe;color:var(--accent)"' : '') + '>' + label + (on ? '<div style="font-size:10px">✓ 정산 반영</div>' : '') + '</th>';
+  const radio = (v, label) => '<label style="cursor:pointer;margin-right:20px;font-size:13px;font-weight:' + (src === v ? '700' : '400') + '"><input type="radio" name="realSrc" value="' + v + '" ' + (src === v ? 'checked' : '') + ' onchange="sSource(this.value)" ' + dis + '> ' + label + '</label>';
+  const sysNote = p.closed ? '정산 기준일 기준' : (p.end ? p.end + ' 기준' : '현재 기준 · 대시보드 재고와 같아요');
   return '<div class="card" style="margin-bottom:14px"><div class="ct">A. 재고 현황 (판매량 · 재고 대사)</div>' +
-    '<div class="ibox">입고수량 = 이월 + 입고 − 거래처 출고 − 불량 반납 (아래 세부내역 기준) · 매출대비재고 = 입고수량 − 판매량<br>실재고 = 선택한 실재고 조사의 <strong>정상(창고+교재배부처+샘플) + 불량</strong> · 차 = 실재고 − 매출대비재고 · 상계 후 차 = 차 − 학원부담</div>' +
-    '<div class="fr" style="align-items:flex-end;gap:10px;margin-bottom:10px;flex-wrap:wrap"><div class="fg"><label>실재고 기준 조사</label><select onchange="sCheck(this)" ' + dis + ' style="min-width:180px">' + opts + '</select></div></div>' +
-    '<div class="tw"><table class="tb"><thead><tr><th>구분</th><th>판매단가</th><th>판매량</th><th>입고수량</th><th>매출대비재고</th><th>실재고</th><th>차</th><th>학원부담</th><th>상계 후 차</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+    '<div class="ibox">입고수량 = 이월 + 입고 − 거래처 출고 − 불량 반납 (아래 세부내역 기준) · 매출대비재고 = 입고수량 − 판매량<br>' +
+    '<strong>실재고 조사</strong> = 선택한 조사의 정상(창고+교재배부처+샘플) + 불량 · <strong>시스템 재고</strong> = 입고·출고가 반영된 실시간 재고(대시보드 재고) + 불량<br>' +
+    '두 기준을 모두 보여드려요. <strong>정산에 반영할 기준</strong>을 고르면 상계 후 차와 (정산 완료 시) 다음 연도 이월 수량에 그 기준이 쓰여요.</div>' +
+    '<div style="margin-bottom:10px">정산에 반영할 실재고 기준: ' + radio('check', '실재고 조사') + radio('system', '시스템 재고 (실시간)') +
+    (p.closed ? '<span style="font-size:11px;color:var(--muted)">· 정산 완료 시점의 선택으로 고정됨</span>' : '') + '</div>' +
+    '<div class="fr" style="align-items:flex-end;gap:10px;margin-bottom:10px;flex-wrap:wrap"><div class="fg"><label>실재고 조사 일시</label><select onchange="sCheck(this)" ' + dis + ' style="min-width:180px">' + opts + '</select></div>' +
+    '<div style="font-size:11px;color:var(--muted);padding-bottom:9px">시스템 재고: ' + escA(sysNote) + '</div></div>' +
+    '<div class="tw"><table class="tb"><thead><tr><th>구분</th><th>판매단가</th><th>판매량</th><th>입고수량</th><th>매출대비재고</th>' +
+    th('실재고 조사', src === 'check') + '<th>차</th>' + th('시스템 재고', src === 'system') + '<th>차</th><th>학원부담</th><th>상계 후 차<div style="font-size:10px;font-weight:400">(반영 기준)</div></th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 }
 
 function settleSalesHtml(R) {
@@ -949,6 +971,7 @@ async function sLedgerUpload(input) {
   } catch (e) { showToast('업로드 오류: ' + e.message, 'e'); }
   input.value = '';
 }
+async function sSource(v) { const p = sCur(); if (!p || p.closed) return; p.realSource = (v === 'system') ? 'system' : 'check'; await sCommit(p); }
 async function sCheck(el) { const p = sCur(); if (!p || p.closed) return; p.checkKey = el.value; await sCommit(p); }
 async function sCarry(el) { const p = sCur(); if (!p || p.closed) return; if (!p.carry) p.carry = {}; p.carry[el.dataset.cat] = sNum(el.value); await sCommit(p); }
 async function sCarryMoney(el) { const p = sCur(); if (!p || p.closed) return; p.carryMoney = sNum(el.value); await sCommit(p); }
@@ -1030,13 +1053,17 @@ async function sClose() {
   const tmp = { ...p, end };
   const x = settleLiveCtx(tmp);
   const R = computeSettle(x);
-  let carry; let carrySrc;
-  if (x.real) { carry = {}; SETTLE_CATS.forEach(c => { carry[c] = x.real[c].total; }); carrySrc = '실재고 조사 ' + x.checkKey.replace('_', ' ') + '시 (정상+불량)'; }
-  else { const sys = systemStockByCat(end); carry = {}; SETTLE_CATS.forEach(c => { carry[c] = sys[c].total; }); carrySrc = '시스템 재고 (실재고 조사 없음)'; }
+  let carry = {}; let carrySrc;
+  const useSys = x.realSource === 'system' || !x.realCheck;   // 조사 기준인데 조사가 없으면 시스템 재고로 대체
+  const baseCats = useSys ? x.realSystem : x.realCheck;
+  SETTLE_CATS.forEach(c => { carry[c] = baseCats[c].total; });
+  carrySrc = useSys
+    ? '시스템 재고 ' + (end >= localToday() ? '현재' : end + ' 기준') + ' (정상+불량)' + (x.realSource === 'system' ? '' : ' — 실재고 조사가 없어 시스템 재고로 대체')
+    : '실재고 조사 ' + x.checkKey.replace('_', ' ') + '시 (정상+불량)';
   const msg = p.id + '년 정산을 완료합니다.\n\n기준일: ' + end + '\n최종정산금액: ' + fmtN(R.final) + '원\n\n' + nextId + '년 이월 수량 (' + carrySrc + ')\n' +
     SETTLE_CATS.map(c => SETTLE_LABEL[c] + ' ' + fmtN(carry[c])).join(' / ') + '\n\n완료 후에는 이 연도를 수정할 수 없어요 (재오픈 가능).\n진행하시겠습니까?';
   if (!confirm(msg)) return;
-  const frozen = { prices: x.prices, cardRate: x.cardRate, vaFee: x.vaFee, burdenPct: x.burdenPct, lines: x.lines, real: x.real, checkKey: x.checkKey };
+  const frozen = { prices: x.prices, cardRate: x.cardRate, vaFee: x.vaFee, burdenPct: x.burdenPct, lines: x.lines, real: x.real, realCheck: x.realCheck, realSystem: x.realSystem, realSource: x.realSource, checkKey: x.checkKey };
   const closedDoc = { ...p, end, closed: true, closedAt: new Date().toISOString(), checkKey: x.checkKey, frozen };
   const nextDoc = { start: addDays(end, 1), end: null, closed: false, closedAt: null, carry, carryMoney: R.final,
     rent: Array(12).fill((G.settleCfg || DEFAULT_SETTLE).rent), burden: [], manual: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
@@ -1120,38 +1147,53 @@ function buildSettleWorkbook(p) {
   wb.creator = 'QUETTA'; wb.created = new Date();
 
   /* ───── 시트 1: 판매량 (재고현황 · 세부내역 · 학원부담) ───── */
+  const NC = 11;
+  const src = x.realSource === 'system' ? 'system' : 'check';
   const w1 = wb.addWorksheet('판매량', { views: [{ showGridLines: false }] });
-  [16, 28, 13, 13, 15, 15, 13, 13, 15].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
-  xlTitle(w1, p.id + '년 QUETTA 단체복 판매량 (' + period + ')', 9);
-  xlPut(w1, 2, 8, '매출기준일', { size: 9, color: 'FF595959', h: 'right' });
-  xlPut(w1, 2, 9, dotted(endTxt), { size: 9, color: 'FF595959' });
-  xlSection(w1, 3, 'A. 재고현황');
-  ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고\n(정상+불량)', '차', '학원부담', '상계 후 차'].forEach((t, i) => xlHead(w1, 4, i + 1, 4, i + 1, t));
-  w1.getRow(4).height = 32;
+  [16, 28, 12, 12, 14, 15, 10, 15, 10, 12, 13].forEach((w, i) => { w1.getColumn(i + 1).width = w; });
+  xlTitle(w1, p.id + '년 QUETTA 단체복 판매량 (' + period + ')', NC);
+  xlPut(w1, 2, NC - 1, '매출기준일', { size: 9, color: 'FF595959', h: 'right' });
+  xlPut(w1, 2, NC, dotted(endTxt), { size: 9, color: 'FF595959' });
+  xlSection(w1, 3, 'A. 재고현황 (정산 반영 기준: ' + (src === 'system' ? '시스템 재고' : '실재고 조사') + ')');
+  const SELF = 'FFDBEAFE';
+  ['구분', '판매단가', '판매량', '입고수량', '매출대비재고',
+    '실재고 조사\n(정상+불량)' + (src === 'check' ? '\n✓ 정산 반영' : ''), '차',
+    '시스템 재고\n(정상+불량)' + (src === 'system' ? '\n✓ 정산 반영' : ''), '차',
+    '학원부담', '상계 후 차\n(반영 기준)'].forEach((t, i) => {
+    xlHead(w1, 4, i + 1, 4, i + 1, t);
+    if ((i === 5 || i === 6) && src === 'check') w1.getCell(4, i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SELF } };
+    if ((i === 7 || i === 8) && src === 'system') w1.getCell(4, i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SELF } };
+  });
+  w1.getRow(4).height = 46;
   C.forEach((c, i) => {
     const r = 5 + i;
     xlPut(w1, r, 1, L[c]); xlPut(w1, r, 2, R.sale[c].sell, { bold: true }); xlPut(w1, r, 3, R.qty[c]); xlPut(w1, r, 4, R.inTotal[c]);
     xlPut(w1, r, 5, R.expected[c]);
-    if (R.real[c]) xlPut(w1, r, 6, R.real[c].total); else xlPut(w1, r, 6, '');
-    if (R.diff[c] !== null) xlPut(w1, r, 7, R.diff[c]); else xlPut(w1, r, 7, '');
-    xlPut(w1, r, 8, R.burdenTot[c]);
-    if (R.diffAfter[c] !== null) xlPut(w1, r, 9, R.diffAfter[c], { bold: true }); else xlPut(w1, r, 9, '');
-    xlBox(w1, r, 1, r, 9, 'data'); w1.getRow(r).height = 20;
+    const f1 = src === 'check' ? 'FFEEF3FD' : undefined, f2 = src === 'system' ? 'FFEEF3FD' : undefined;
+    xlPut(w1, r, 6, R.realCheck[c] ? R.realCheck[c].total : '', { fill: f1 });
+    xlPut(w1, r, 7, R.diffCheck[c] !== null ? R.diffCheck[c] : '', { fill: f1 });
+    xlPut(w1, r, 8, R.realSystem[c] ? R.realSystem[c].total : '', { fill: f2 });
+    xlPut(w1, r, 9, R.diffSystem[c] !== null ? R.diffSystem[c] : '', { fill: f2 });
+    xlPut(w1, r, 10, R.burdenTot[c]);
+    xlPut(w1, r, 11, R.diffAfter[c] !== null ? R.diffAfter[c] : '', { bold: true });
+    xlBox(w1, r, 1, r, NC, 'data'); w1.getRow(r).height = 20;
   });
+  const chkLabel = x.checkKey ? x.checkKey.replace('_', ' ') + '시' : '조사 없음';
+  xlPut(w1, 9, 1, '※ 실재고 조사: ' + chkLabel + ' / 시스템 재고: ' + (p.closed ? '정산 기준일' : (p.end ? p.end + ' 기준' : '현재(대시보드 재고와 동일)')) + ' / 차 = 실재고 − 매출대비재고', { h: 'left', size: 9, color: 'FF595959' });
 
   xlSection(w1, 10, 'B. 세부내역');
   xlHead(w1, 11, 1, 11, 1, '일자'); xlHead(w1, 11, 2, 11, 2, '구분 · 입고/출고처');
   C.forEach((c, i) => xlHead(w1, 11, 3 + i, 11, 3 + i, L[c]));
-  xlHead(w1, 11, 7, 11, 9, '비고');
+  xlHead(w1, 11, 7, 11, NC, '비고');
   w1.getRow(11).height = 22;
   let r = 12;
   const lineRow = (date, label, vals, note) => {
     xlPut(w1, r, 1, date || '');
     xlPut(w1, r, 2, label, { h: 'left', indent: 1 });
     vals.forEach((v, i) => xlPut(w1, r, 3 + i, v));
-    w1.mergeCells(r, 7, r, 9);
-    xlPut(w1, r, 7, note || '', { h: 'left', size: 9, color: 'FF595959' });
-    xlBox(w1, r, 1, r, 9, 'data'); w1.getRow(r).height = 20; r++;
+    w1.mergeCells(r, 7, r, NC);
+    xlPut(w1, r, 7, note || '', { h: 'left', size: 9, color: 'FF595959', indent: 1 });
+    xlBox(w1, r, 1, r, NC, 'data'); w1.getRow(r).height = 20; r++;
   };
   lineRow('', '이월 재고', C.map(c => Number((x.carry || {})[c]) || 0), '이전 정산 완료 시 자동 입력');
   (x.lines || []).forEach(l => {
@@ -1162,8 +1204,8 @@ function buildSettleWorkbook(p) {
   w1.mergeCells(r, 1, r, 2);
   xlPut(w1, r, 1, '총 수량 (이월 + 입고 − 출고)', { bold: true });
   C.forEach((c, i) => xlPut(w1, r, 3 + i, R.inTotal[c], { bold: true }));
-  w1.mergeCells(r, 7, r, 9);
-  xlBox(w1, r, 1, r, 9, 'head', XL_BLUE); w1.getRow(r).height = 22; r += 2;
+  w1.mergeCells(r, 7, r, NC);
+  xlBox(w1, r, 1, r, NC, 'head', XL_BLUE); w1.getRow(r).height = 22; r += 2;
 
   xlSection(w1, r, '학원 부담 (장학 · 로스분 등)'); r++;
   xlHead(w1, r, 1, r, 2, '내용');
@@ -1183,7 +1225,7 @@ function buildSettleWorkbook(p) {
   w1.mergeCells(r, 1, r, 2); xlPut(w1, r, 1, '학원 부담 계', { bold: true });
   C.forEach((c, i) => xlPut(w1, r, 3 + i, R.burdenTot[c], { bold: true }));
   xlBox(w1, r, 1, r, 6, 'head', XL_BLUE); w1.getRow(r).height = 22;
-  w1.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
+  w1.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
 
   /* ───── 시트 2: 정산 (① 판매내역 · ② 매출내역 · ③ 정산내역) ───── */
   const ws = wb.addWorksheet('정산', { views: [{ showGridLines: false }] });
@@ -1278,8 +1320,8 @@ function sExportPlain(p) {
   const x = settleCtx(p), R = computeSettle(x);
   const C = SETTLE_CATS, L = SETTLE_LABEL;
   const a1 = [[p.id + '년 QUETTA 단체복 판매량 (' + p.start + ' ~ ' + (p.end || '진행 중') + ')'], [],
-    ['A. 재고현황'], ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고(정상+불량)', '차', '학원부담', '상계 후 차']];
-  C.forEach(c => a1.push([L[c], R.sale[c].sell, R.qty[c], R.inTotal[c], R.expected[c], R.real[c] ? R.real[c].total : '', R.diff[c] === null ? '' : R.diff[c], R.burdenTot[c], R.diffAfter[c] === null ? '' : R.diffAfter[c]]));
+    ['A. 재고현황 (정산 반영 기준: ' + (x.realSource === 'system' ? '시스템 재고' : '실재고 조사') + ')'], ['구분', '판매단가', '판매량', '입고수량', '매출대비재고', '실재고 조사(정상+불량)', '차(조사)', '시스템 재고(정상+불량)', '차(시스템)', '학원부담', '상계 후 차(반영 기준)']];
+  C.forEach(c => a1.push([L[c], R.sale[c].sell, R.qty[c], R.inTotal[c], R.expected[c], R.realCheck[c] ? R.realCheck[c].total : '', R.diffCheck[c] === null ? '' : R.diffCheck[c], R.realSystem[c] ? R.realSystem[c].total : '', R.diffSystem[c] === null ? '' : R.diffSystem[c], R.burdenTot[c], R.diffAfter[c] === null ? '' : R.diffAfter[c]]));
   a1.push([], ['B. 세부내역'], ['일자', '구분', '입고/출고처'].concat(C.map(c => L[c])));
   a1.push(['', '이월 재고', ''].concat(C.map(c => Number((x.carry || {})[c]) || 0)));
   (x.lines || []).forEach(l => a1.push([l.date, l.manual ? (l.kind === 'in' ? '수기 입고' : '수기 출고') : KIND_LABEL[l.kind], l.manual ? (l.name || '') : (l.partner || '(미지정)')].concat(C.map(c => l.sign * (l.eff[c] || 0)))));
