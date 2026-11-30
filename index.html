@@ -2137,7 +2137,7 @@ function renderVendorView() {
           '<td style="text-align:center;font-weight:700;color:var(--err)">' + (d.defect > 0 ? d.defect : '—') + '</td>' +
           '<td style="text-align:center;font-weight:700">' + (disp > 0 ? disp : '—') + '</td></tr>';
       });
-      rows += '<tr style="background:#f1f5f9"><td style="font-weight:700">합계</td>' +
+      rows += '<tr style="background:#f1f5f9"><td colspan="2" style="font-weight:700">합계</td>' +
         (hasCarry ? '<td style="text-align:center;font-weight:700">' + tC + '</td>' : '') +
         '<td style="text-align:center;font-weight:700">' + tIn + '</td><td style="text-align:center;font-weight:700">' + tCur + '</td>' +
         '<td style="text-align:center;font-weight:700;color:var(--err)">' + (tDef > 0 ? tDef : '—') + '</td>' +
