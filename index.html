@@ -871,6 +871,11 @@ function settleFinalHtml(p, x, R, dis) {
     '</tbody></table></div></div>';
 }
 
+function sSign(neg) {
+  return '<span style="display:inline-block;width:12px;text-align:center;margin-right:3px;font-weight:700;color:' + (neg ? '#dc2626' : '#16a34a') + '">' + (neg ? '−' : '+') + '</span>';
+}
+function sNegStyle(neg) { return neg ? ';color:#dc2626;font-weight:600' : ''; }
+
 function settleLinesHtml(p, x, R, dis) {
   const inpStyle = (edited) => S_INP + (edited ? ';' + S_EDITED : '');
   const partners = G.cfg.partners || DEFAULT_PARTNERS;
@@ -880,7 +885,8 @@ function settleLinesHtml(p, x, R, dis) {
   (x.lines || []).forEach(l => {
     if (l.manual) {
       const fld = 'padding:3px 6px;border:1.5px solid var(--bdr);border-radius:6px;font-family:var(--font);font-size:12px;outline:none';
-      const qcells = SETTLE_CATS.map(cc => '<td><input type="number" data-id="' + escA(l.id) + '" data-f="' + cc + '" value="' + (l.eff[cc] || 0) + '" onchange="sManualEdit(this)" ' + dis + ' style="' + S_INP + '"></td>').join('');
+      const mNeg = l.kind !== 'in';
+      const qcells = SETTLE_CATS.map(cc => '<td style="white-space:nowrap">' + sSign(mNeg) + '<input type="number" data-id="' + escA(l.id) + '" data-f="' + cc + '" value="' + (l.eff[cc] || 0) + '" onchange="sManualEdit(this)" ' + dis + ' style="' + S_INP + sNegStyle(mNeg) + '"></td>').join('');
       body += '<tr style="background:#faf5ff"><td><input type="date" data-id="' + escA(l.id) + '" data-f="date" value="' + escA(l.date) + '" onchange="sManualEdit(this)" ' + dis + ' style="' + fld + '"></td>' +
         '<td style="text-align:left;white-space:nowrap"><span class="badge bpurple">수기</span> ' +
         '<select data-id="' + escA(l.id) + '" data-f="kind" onchange="sManualEdit(this)" ' + dis + ' style="' + fld + '"><option value="in" ' + (l.kind === 'in' ? 'selected' : '') + '>입고</option><option value="out" ' + (l.kind === 'out' ? 'selected' : '') + '>출고</option></select> ' +
@@ -892,11 +898,12 @@ function settleLinesHtml(p, x, R, dis) {
     const adj = (p.adj && p.adj[l.key]) || {};
     let pOpts = '<option value="">(미지정)</option>' + partners.map(n => '<option value="' + escA(n) + '" ' + (n === l.partner ? 'selected' : '') + '>' + escA(n) + '</option>').join('');
     if (l.partner && !partners.includes(l.partner)) pOpts += '<option value="' + escA(l.partner) + '" selected>' + escA(l.partner) + '</option>';
+    const lNeg = l.kind !== 'in';
     const cells = SETTLE_CATS.map(c => {
       const edited = adj[c] !== undefined && adj[c] !== null;
       const sys = l.qty ? l.qty[c] : 0;
       const val = l.eff[c];
-      return '<td><input type="number" data-key="' + escA(l.key) + '" data-cat="' + c + '" value="' + val + '" title="' + (edited ? '시스템 값: ' + sys + ' (정산용으로 수정됨)' : '시스템 값') + '" onchange="sAdj(this)" ' + dis + ' style="' + inpStyle(edited) + '"></td>';
+      return '<td style="white-space:nowrap">' + sSign(lNeg) + '<input type="number" data-key="' + escA(l.key) + '" data-cat="' + c + '" value="' + val + '" title="' + (edited ? '시스템 값: ' + sys + ' (정산용으로 수정됨)' : '시스템 값') + '" onchange="sAdj(this)" ' + dis + ' style="' + inpStyle(edited) + sNegStyle(lNeg) + '"></td>';
     }).join('');
     const anyEdited = Object.keys(adj).length > 0;
     body += '<tr><td style="white-space:nowrap">' + escA(l.date) + '</td>' +
