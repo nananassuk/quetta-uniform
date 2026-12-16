@@ -873,9 +873,10 @@ function settleFinalHtml(p, x, R, dis) {
     '<tr><td class="tleft"><strong>전년도 이월금액</strong></td><td style="' + TDR + '"><input type="number" value="' + (Number(x.carryMoney) || 0) + '" onchange="sCarryMoney(this)" ' + dis + ' style="' + S_INP_W + '"></td></tr>' +
     '<tr style="background:#eef3fd;font-weight:700;font-size:14px"><td class="tleft">최종정산금액</td>' + sTd(R.final, 'color:' + (R.final < 0 ? 'var(--err)' : 'var(--accent)') + ';') + '</tr>' +
     '</tbody></table></div></div>' +
-    '<div class="card" style="margin-bottom:14px"><div class="ct">④ ' + sNextLabel(p) + '년 임대료 산정금액 <span style="font-size:11px;font-weight:400;color:var(--muted)">(VAT 포함 · 엑셀 하단에 표시돼요)</span></div>' +
+    '<div class="card" style="margin-bottom:14px"><div class="ct">④ ' + sNextLabel(p) + '년 임대료 산정금액 <span style="font-size:11px;font-weight:400;color:var(--muted)">(월 금액 입력 · VAT 포함 · 엑셀 하단에 표시돼요)</span></div>' +
     '<div class="fr" style="align-items:flex-end;gap:10px;flex-wrap:wrap">' +
-    '<div class="fg"><label>산정금액 (원)</label><input type="number" value="' + (Number(p.nextRent) || 0) + '" onchange="sNextRentEdit(this)" ' + dis + ' style="' + S_INP_W + '"></div>' +
+    '<div class="fg"><label>월 임대료 (VAT 포함, 원)</label><input type="number" value="' + (Number(p.nextRentMonth) || 0) + '" onchange="sNextRentEdit(this)" ' + dis + ' style="' + S_INP_W + '">' +
+    '<div style="font-size:11px;color:var(--muted);margin-top:3px">연 총액(×12): <strong>' + fmtN((Number(p.nextRentMonth) || 0) * 12) + '</strong>원</div></div>' +
     '<div class="fg" style="flex:1;min-width:260px"><label>비고 (산정 이유)</label><input type="text" value="' + escA(p.nextRentNote || '') + '" placeholder="예: 26년 대비 3% 인상 / 임대 면적 변경 등" onchange="sNextRentNoteEdit(this)" ' + dis + ' style="width:100%;padding:6px 8px;border:1.5px solid var(--bdr);border-radius:6px;font-family:var(--font);font-size:12px"></div>' +
     '</div></div>';
 }
@@ -1007,7 +1008,7 @@ async function sCheck(el) { const p = sCur(); if (!p || p.closed) return; p.chec
 async function sCarry(el) { const p = sCur(); if (!p || p.closed) return; if (!p.carry) p.carry = {}; p.carry[el.dataset.cat] = sNum(el.value); await sCommit(p); }
 async function sCarryMoney(el) { const p = sCur(); if (!p || p.closed) return; p.carryMoney = sNum(el.value); await sCommit(p); }
 function sNextLabel(p) { const n = Number(p && p.id); return n ? String(n + 1) : '다음 '; }
-async function sNextRentEdit(el) { const p = sCur(); if (!p || p.closed) return; p.nextRent = sNum(el.value); await sCommit(p); }
+async function sNextRentEdit(el) { const p = sCur(); if (!p || p.closed) return; p.nextRentMonth = sNum(el.value); await sCommit(p); }
 async function sNextRentNoteEdit(el) { const p = sCur(); if (!p || p.closed) return; p.nextRentNote = String(el.value || '').trim(); await sCommit(p); }
 async function sRentEdit(el) { const p = sCur(); if (!p || p.closed) return; if (!p.rent) p.rent = Array(12).fill(0); p.rent[+el.dataset.i] = sNum(el.value); await sCommit(p); }
 async function sAdj(el) {
@@ -1346,20 +1347,30 @@ function buildSettleWorkbook(p) {
   wideRow(39, '미정산분', R.unsettled);
   wideRow(40, '전년도 이월금액', Number(x.carryMoney) || 0);
   wideRow(41, '최종정산금액', R.final);
-  xlSection(ws, 43, '④ ' + sNextLabel(p) + '년 임대료 산정금액 (VAT포함)');
-  xlPut(ws, 44, 1, '산정금액', { bold: true, fill: XL_BLUE });
-  ws.mergeCells(44, 2, 44, 9);
-  xlPut(ws, 44, 2, Number(p.nextRent) || 0, { bold: true, indent: 1, fill: XL_BLUE });
+  xlSection(ws, 43, '④ ' + sNextLabel(p) + '년 임대료 산정금액');
+  const nrMonth = Math.round(Number(p.nextRentMonth) || 0);
+  const nrSupply = Math.round(nrMonth / 1.1), nrVat = nrMonth - nrSupply;
+  xlPut(ws, 44, 1, '월 임대료', { bold: true, fill: XL_BLUE });
+  ws.mergeCells(44, 2, 44, 4); ws.mergeCells(44, 5, 44, 7); ws.mergeCells(44, 8, 44, 9);
+  [[2, nrSupply, '공급가액'], [5, nrVat, '부가세'], [8, nrMonth, '월 총액(VAT포함)']].forEach(a => {
+    const c = xlPut(ws, 44, a[0], a[1], { bold: true, indent: 1, fill: XL_BLUE });
+    c.numFmt = '"' + a[2] + '  "#,##0;[Red]"' + a[2] + '  "-#,##0;"' + a[2] + '  "\\-';
+  });
   xlBox(ws, 44, 1, 44, 9, 'head', XL_BLUE); ws.getRow(44).height = 24;
-  const nrNote = String(p.nextRentNote || '');
-  xlPut(ws, 45, 1, '비고', { bold: true });
+  xlPut(ws, 45, 1, '연 임대료', { bold: true, fill: XL_BLUE });
   ws.mergeCells(45, 2, 45, 9);
-  xlPut(ws, 45, 2, nrNote, { h: 'left', wrap: true, indent: 1 });
-  xlBox(ws, 45, 1, 45, 9, 'data');
-  ws.getRow(45).height = Math.max(22, Math.ceil(nrNote.length / 50) * 16 + 6);
-  xlSection(ws, 47, '※ 계산 방식');
+  const cy = xlPut(ws, 45, 2, nrMonth * 12, { bold: true, indent: 1, fill: XL_BLUE });
+  cy.numFmt = '"연 총액(VAT포함)  "#,##0;[Red]"연 총액(VAT포함)  "-#,##0;"연 총액(VAT포함)  "\\-';
+  xlBox(ws, 45, 1, 45, 9, 'head', XL_BLUE); ws.getRow(45).height = 24;
+  const nrNote = String(p.nextRentNote || '');
+  xlPut(ws, 46, 1, '비고', { bold: true });
+  ws.mergeCells(46, 2, 46, 9);
+  xlPut(ws, 46, 2, nrNote, { h: 'left', wrap: true, indent: 1 });
+  xlBox(ws, 46, 1, 46, 9, 'data');
+  ws.getRow(46).height = Math.max(22, Math.ceil(nrNote.length / 50) * 16 + 6);
+  xlSection(ws, 48, '※ 계산 방식');
   FL.slice(0, 8).forEach((it, i) => {
-    const rr = 48 + i;
+    const rr = 49 + i;
     xlPut(ws, rr, 1, it[0], { bold: true, size: 9, h: 'left', indent: 1 });
     ws.mergeCells(rr, 2, rr, 9);
     xlPut(ws, rr, 2, it[1], { size: 9, h: 'left', wrap: true, color: 'FF404040', indent: 1 });
@@ -1423,7 +1434,7 @@ function sExportPlain(p) {
     ['가상계좌 수수료[C]', R.va.dong, R.va.ha, R.va.sum], ['학원 수익분[A]-[B]-[C]', R.profit.dong, R.profit.ha, R.profit.sum]);
   (x.rent || []).forEach((v, i) => a2.push([(i + 1) + '월임대료', '', '', Number(v) || 0]));
   a2.push(['합계(VAT포함)', '', '', R.rentTotal], ['미정산분', '', '', R.unsettled], ['전년도 이월금액', '', '', Number(x.carryMoney) || 0], ['최종정산금액', '', '', R.final]);
-  a2.push([], ['④ ' + sNextLabel(p) + '년 임대료 산정금액(VAT포함)', '', '', Number(p.nextRent) || 0], ['비고', String(p.nextRentNote || '')]);
+  a2.push([], ['④ ' + sNextLabel(p) + '년 임대료 산정금액', '월 임대료(VAT포함)', Number(p.nextRentMonth) || 0], ['', '연 총액(VAT포함)', (Number(p.nextRentMonth) || 0) * 12], ['비고', String(p.nextRentNote || '')]);
   const wb = XLSX.utils.book_new();
   const w1 = XLSX.utils.aoa_to_sheet(a1); w1['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 12 }];
   const w2 = XLSX.utils.aoa_to_sheet(a2); w2['!cols'] = [{ wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 }];
