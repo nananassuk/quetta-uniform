@@ -462,6 +462,7 @@ function curOpenPeriod() { return settlePeriods().find(p => !p.closed) || null; 
 function periodOfDate(date) {
   const ps = settlePeriods();
   for (const p of ps) if (date >= p.start && (!p.end || date <= p.end)) return p.id;
+  for (const p of ps) if (p.prevEnd && date > p.prevEnd && date < p.start) { const pv = ps.find(q => q.end === p.prevEnd); if (pv) return pv.id; }
   return 'PRE';
 }
 
@@ -761,13 +762,14 @@ function settleHeadHtml(p) {
 
 function settlePrevNote(p, dotted) {
   // 직전 정산 연도(정산 완료된 해)가 어느 날짜의 결제건까지 포함했는지 안내
-  const prev = (G.settlements || []).find(q => q.closed && q.end && addDays(q.end, 1) === p.start);
+  const prev = (G.settlements || []).find(q => q.closed && q.end && (addDays(q.end, 1) === p.start || (p.prevEnd && q.end === p.prevEnd)));
   if (!prev) return '';
   const f = d => dotted ? String(d).replace(/-/g, '.') : String(d);
   const last = prev.ledger && prev.ledger.dateMax;
-  return last
+  const base = last
     ? prev.id + '년 정산은 ' + f(last) + ' 결제건까지 포함되었습니다 (정산 기준일 ' + f(prev.end) + ')'
     : prev.id + '년 정산은 정산 기준일 ' + f(prev.end) + '까지 완료되었습니다';
+  return base + (p.carryDate && p.carryDate !== prev.end ? ' · 이월 수량은 ' + f(p.carryDate) + ' 시점 재고 기준' : '');
 }
 function settleUploadHtml(p, R, dis) {
   const L = p.ledger;
@@ -1081,26 +1083,36 @@ async function sClose() {
   if (!p.ledger) { showToast('통합매출장을 먼저 업로드해 주세요.', 'w'); return; }
   const nextId = isNaN(Number(p.id)) ? p.id + '-2' : String(Number(p.id) + 1);
   if ((G.settlements || []).find(q => q.id === nextId)) { showToast(nextId + '년이 이미 있어요.', 'w'); return; }
-  const input = prompt('정산 기준일(YYYY-MM-DD)을 입력하세요.\n이 날짜까지의 입고·출고가 ' + p.id + '년 정산에 포함되고, 다음 날부터 ' + nextId + '년으로 넘어갑니다.', p.ledger.dateMax || localToday());
+  const input = prompt('정산 기준일(YYYY-MM-DD)을 입력하세요.\n이 날짜까지의 입고·출고가 ' + p.id + '년 정산에 포함돼요.\n(이월 수량은 정산 완료를 누르는 시점의 재고로 확정되고, ' + nextId + '년 집계는 그 다음 날부터 시작해요)', p.ledger.dateMax || localToday());
   if (input === null) return;
   const end = input.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || end < p.start) { showToast('기준일 형식이 올바르지 않거나 시작일보다 빨라요.', 'w'); return; }
   const tmp = { ...p, end };
   const x = settleLiveCtx(tmp);
   const R = computeSettle(x);
-  let carry = {}; let carrySrc;
+  let carry = {}; let carrySrc; let carryDate;
   const useSys = x.realSource === 'system' || !x.realCheck;   // 조사 기준인데 조사가 없으면 시스템 재고로 대체
-  const baseCats = useSys ? x.realSystem : x.realCheck;
-  SETTLE_CATS.forEach(c => { carry[c] = baseCats[c].total; });
-  carrySrc = useSys
-    ? '시스템 재고 ' + (end >= localToday() ? '현재' : end + ' 기준') + ' (정상+불량)' + (x.realSource === 'system' ? '' : ' — 실재고 조사가 없어 시스템 재고로 대체')
-    : '실재고 조사 ' + x.checkKey.replace('_', ' ') + '시 (정상+불량)';
-  const msg = p.id + '년 정산을 완료합니다.\n\n기준일: ' + end + '\n최종정산금액: ' + fmtN(R.final) + '원\n\n' + nextId + '년 이월 수량 (' + carrySrc + ')\n' +
-    SETTLE_CATS.map(c => SETTLE_LABEL[c] + ' ' + fmtN(carry[c])).join(' / ') + '\n\n완료 후에는 이 연도를 수정할 수 없어요 (재오픈 가능).\n진행하시겠습니까?';
+  if (useSys) {
+    // 시스템 재고 기준: 정산 완료를 누르는 시점(오늘)의 재고를 이월 수량으로 확정
+    carryDate = end > localToday() ? end : localToday();
+    const cs = systemStockCats(carryDate);
+    SETTLE_CATS.forEach(c => { carry[c] = cs[c].total; });
+    carrySrc = '시스템 재고 ' + carryDate + ' 시점 (정상+불량)' + (x.realSource === 'system' ? '' : ' — 실재고 조사가 없어 시스템 재고로 대체');
+  } else {
+    const chkDate = String(x.checkKey || '').split('_')[0];
+    carryDate = chkDate && chkDate > end ? chkDate : end;
+    SETTLE_CATS.forEach(c => { carry[c] = x.realCheck[c].total; });
+    carrySrc = '실재고 조사 ' + x.checkKey.replace('_', ' ') + '시 (정상+불량)';
+  }
+  const nextStart = addDays(carryDate, 1);
+  const msg = p.id + '년 정산을 완료합니다.\n\n정산 기준일: ' + end + '\n최종정산금액: ' + fmtN(R.final) + '원\n\n' + nextId + '년 이월 수량 (' + carrySrc + ')\n' +
+    SETTLE_CATS.map(c => SETTLE_LABEL[c] + ' ' + fmtN(carry[c])).join(' / ') + '\n\n' + nextId + '년 입고·출고 집계 시작일: ' + nextStart +
+    (carryDate !== end ? '\n※ ' + addDays(end, 1) + ' ~ ' + carryDate + ' 입출고·조정은 이월 수량에 이미 반영돼 있어 ' + nextId + '년 집계에서는 제외돼요.' : '') +
+    '\n\n완료 후에는 이 연도를 수정할 수 없어요 (재오픈 가능).\n진행하시겠습니까?';
   if (!confirm(msg)) return;
   const frozen = { prices: x.prices, cardRate: x.cardRate, vaFee: x.vaFee, burdenPct: x.burdenPct, lines: x.lines, real: x.real, realCheck: x.realCheck, realSystem: x.realSystem, realSource: x.realSource, checkKey: x.checkKey };
   const closedDoc = { ...p, end, closed: true, closedAt: new Date().toISOString(), checkKey: x.checkKey, frozen };
-  const nextDoc = { start: addDays(end, 1), end: null, closed: false, closedAt: null, carry, carryMoney: R.final,
+  const nextDoc = { start: nextStart, prevEnd: end, carryDate, end: null, closed: false, closedAt: null, carry, carryMoney: R.final,
     rent: Array(12).fill((G.settleCfg || DEFAULT_SETTLE).rent), burden: [], manual: [], adj: {}, checkKey: '', ledger: null, frozen: null, createdAt: new Date().toISOString() };
   try {
     const batch = db.batch();
@@ -1110,7 +1122,7 @@ async function sClose() {
     // 업체 등도 볼 수 있는 연도 정보(기간 + 그 해 대시보드 수량 고정값)
     const dashFrozen = dashPeriodCompute({ start: p.start, end });
     batch.set(db.collection('dash_periods').doc(p.id), { start: p.start, end, closed: true, dash: dashFrozen });
-    batch.set(db.collection('dash_periods').doc(nextId), { start: addDays(end, 1), end: null, closed: false, dash: null });
+    batch.set(db.collection('dash_periods').doc(nextId), { start: nextStart, end: null, closed: false, dash: null });
     await batch.commit();
     await loadAll();
     G._settleSel = nextId;
@@ -1120,7 +1132,7 @@ async function sClose() {
 }
 async function sReopen() {
   const p = sCur(); if (!p || !p.closed) return;
-  const next = (G.settlements || []).find(q => q.start === addDays(p.end, 1));
+  const next = (G.settlements || []).find(q => q.start === addDays(p.end, 1) || q.prevEnd === p.end);
   if (next) {
     const untouched = !next.closed && !next.ledger && (!next.adj || Object.keys(next.adj).length === 0) && (!next.burden || next.burden.length === 0) && (!next.manual || next.manual.length === 0);
     if (!untouched) { showToast('다음 연도에 이미 작업한 내용이 있어 재오픈할 수 없어요.', 'w'); return; }
