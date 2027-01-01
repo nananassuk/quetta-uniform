@@ -178,6 +178,10 @@ body{font-family:var(--font);background:var(--bg);color:var(--txt);font-size:13p
 input[type=number]{-moz-appearance:textfield}
 input[type=number]::-webkit-inner-spin-button,
 input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none}
+/* 출고 수량 칸: 마우스로 ↑↓ 선택 가능 */
+input.spin-on[type=number]{-moz-appearance:number-input}
+input.spin-on[type=number]::-webkit-inner-spin-button,
+input.spin-on[type=number]::-webkit-outer-spin-button{-webkit-appearance:inner-spin-button;opacity:1;height:30px;cursor:pointer}
 
 /* NOTICE */
 .notice{text-align:center;padding:32px;color:var(--muted);font-size:13px}
@@ -2591,7 +2595,7 @@ function openDispatchModal(studentId) {
           <div class="ditem-name">${item}</div>
           <select id="dm_sz_${item}" style="min-width:130px;padding:6px 10px;border:2px solid var(--bdr);border-radius:7px;font-family:var(--font);font-size:12px;outline:none" onchange="updateDmStock('${item}',this)">${sizeOpts}</select>
           <span class="ditem-stock ${curStock<=0?'stock-low':curStock<=3?'stock-warn':'stock-ok'}" id="dm_stk_${item}">재고 ${curStock}</span>
-          <input type="number" min="0" max="99" value="0" id="dm_qty_${item}" style="width:60px;padding:6px;border:2px solid var(--bdr);border-radius:7px;text-align:center;font-family:var(--font);font-size:12px;outline:none">
+          <input type="number" class="spin-on" min="0" max="99" value="0" id="dm_qty_${item}" style="width:76px;padding:6px;border:2px solid var(--bdr);border-radius:7px;text-align:center;font-family:var(--font);font-size:12px;outline:none">
           <label style="display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer">
             <input type="checkbox" id="dm_pend_${item}"> <span style="color:var(--warn)">재고없어 미수령</span>
           </label>
